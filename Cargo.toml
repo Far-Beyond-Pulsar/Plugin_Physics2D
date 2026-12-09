@@ -1,0 +1,33 @@
+[package]
+name = "physics2d_plugin"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+description = "Physics 2D (`pulsar.physics2d`): the plugin's root crate; 2D bodies and colliders, their Rapier 2D simulation"
+
+[features]
+dll = ["dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/shared-dylibs"]
+# No editor registrations yet; the feature exists so the installed set can name it.
+editor = []
+
+[dependencies]
+plugin_editor_api = { workspace = true, optional = true }
+pulsar_plugins = { workspace = true }
+engine_class_derive = { workspace = true }
+engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
+pulsar_reflection = { workspace = true }
+pulsar_scenedb = { workspace = true }
+pulsar_world_registry = { workspace = true }
+pulsar_events = { workspace = true }
+profiling = { workspace = true }
+rapier2d = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]

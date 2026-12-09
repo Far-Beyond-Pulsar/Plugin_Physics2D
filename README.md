@@ -1,0 +1,26 @@
+# Plugin_Physics2D
+
+2D rigid bodies and colliders (Rapier 2D) for sprite worlds: their components and the simulation that moves the object's transform.
+
+`pulsar.physics2d` ("Physics 2D") is a plugin of
+[Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native), the engine and editor that renders with
+[Helio](https://github.com/Far-Beyond-Pulsar/Helio). Pulsar-Native vendors this repository as a git submodule
+at `plugins/vendor/physics2d`; it builds only inside a Pulsar-Native checkout.
+
+## What it owns
+
+| Crate | Path | What |
+|---|---|---|
+| `physics2d_plugin` | `./` (`src/`) | The plugin's root crate and its only crate: `RigidBody2DComponent` and `Collider2DComponent` (`components.rs`), the per-session Rapier 2D world and the `pulsar.physics2d.step` system (`sim.rs`); `build` in `lib.rs` registers them |
+
+- It owns **no render pass**: the step writes the object's `Transform` X, Y and roll, which the sprites plugin's rows already read. Z is never touched.
+- **Requires**: nothing. A project enables or disables it in its `Pulsar.toml` (`[plugins]`).
+- Not yet built: joints, kinematic bodies, collision events, a gravity setting, editor registrations. See `.agents/2D_PLAN.md` in Pulsar-Native.
+
+## Building and testing
+
+From a Pulsar-Native checkout: `cargo check -p physics2d_plugin --tests`.
+
+## License
+
+[MPL-2.0](LICENSE).

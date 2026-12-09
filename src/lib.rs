@@ -1,0 +1,48 @@
+//! Physics 2D (`pulsar.physics2d`): 2D rigid bodies and colliders for sprite
+//! worlds. The plugin owns components and a simulation, no render pass: the
+//! step writes the object's `Transform` (x, y and roll), which the sprites
+//! plugin's rows already read.
+
+pulsar_plugins::installed!("pulsar-plugin.toml", build);
+
+mod components;
+mod sim;
+
+pub use components::*;
+
+/// Everything the plugin registers.
+pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    use engine_backend::scene::class_spec::ActorTable;
+    use engine_backend::scene::{ClassSpec, ComponentsBuilder};
+    p.components().class::<RigidBody2DComponent>(ClassSpec {
+        systems: &[sim::STEP],
+        actor: Some(ActorTable::of_world::<RigidBody2DComponent>()),
+        ..ClassSpec::default()
+    });
+    p.components().class::<Collider2DComponent>(ClassSpec {
+        actor: Some(ActorTable::of_world::<Collider2DComponent>()),
+        ..ClassSpec::default()
+    });
+}
+
+#[cfg(feature = "dll")]
+plugin_editor_api::export_library_plugin!();
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_registration_resolves_to_the_plugin() {
+        let ours: Vec<_> = pulsar_plugins::contributions()
+            .into_iter()
+            .filter(|s| s.origin == pulsar_plugins::origin!())
+            .collect();
+        assert!(ours.iter().any(|s| s.category == "component.class"));
+        for s in &ours {
+            assert_eq!(
+                pulsar_plugins::plugin_of(s.origin).map(|p| p.id.as_str()),
+                Some("pulsar.physics2d"),
+                "{s:?}"
+            );
+        }
+    }
+}
