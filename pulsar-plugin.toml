@@ -6,7 +6,7 @@ name = "Physics 2D"
 description = "2D rigid bodies and colliders (Rapier 2D) for sprite worlds"
 enabled_by_default = true
 provides = [
-    { id = "pulsar.physics2d.classes", kind = "class", members = ["RigidBody2DComponent", "Collider2DComponent"], version = 1 },
+    { id = "pulsar.physics2d.classes", kind = "class", members = ["RigidBody2DComponent", "Collider2DComponent", "Character2DComponent"], version = 1 },
 ]
 requires = []
 root = "physics2d_plugin"
