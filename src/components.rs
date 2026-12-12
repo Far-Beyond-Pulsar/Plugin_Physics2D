@@ -107,3 +107,72 @@ impl RigidBody2DComponent {}
 
 #[world_component]
 impl Collider2DComponent {}
+
+pub const CHARACTER_2D_CLASS_NAME: &str = "Character2DComponent";
+
+/// A platformer character: what the player or a Blueprint asks of a 2D body.
+///
+/// Blueprints write `move_input` and `jump`; each frame the physics step turns
+/// them into the body's horizontal speed and a jump when the body stands on
+/// something. The class also keeps the object's orthographic camera (a
+/// `CameraComponent` on the same object) on the character and inside the
+/// level, so the view never shows past the map.
+#[engine_class(category = "Physics 2D", clone, debug, serialize, deserialize)]
+#[category("Character", category_color = "#F4A261")]
+#[category("Camera", category_color = "#5AA0E0")]
+#[serde(default)]
+pub struct Character2DComponent {
+    #[property(category = "Character")]
+    pub enabled: bool,
+    /// Horizontal speed at full input, world units per second.
+    #[property(min = 0.0, max = 100.0, step = 0.1, category = "Character")]
+    pub walk_speed: f32,
+    /// Upward speed a jump starts with, world units per second.
+    #[property(min = 0.0, max = 100.0, step = 0.1, category = "Character")]
+    pub jump_speed: f32,
+    /// Where to walk, -1 (left) to 1 (right): set by the player's input.
+    #[property(min = -1.0, max = 1.0, step = 0.01, category = "Character")]
+    pub move_input: f32,
+    /// Jump on the next frame the body is grounded; cleared when it does.
+    #[property(category = "Character")]
+    pub jump: bool,
+    /// The body stands on something (written by the simulation).
+    #[property(category = "Character")]
+    pub grounded: bool,
+    /// Keep the camera inside `camera_bounds_min`..`camera_bounds_max`.
+    #[property(category = "Camera")]
+    pub clamp_camera: bool,
+    /// Lowest and leftmost world point the view may show.
+    #[property(category = "Camera")]
+    pub camera_bounds_min: [f32; 2],
+    /// Highest and rightmost world point the view may show.
+    #[property(category = "Camera")]
+    pub camera_bounds_max: [f32; 2],
+    /// The view's width over its height, to keep its sides inside the bounds.
+    #[property(min = 0.5, max = 5.0, step = 0.01, category = "Camera")]
+    pub camera_aspect: f32,
+    /// How far above the character the view is centred, world units.
+    #[property(min = -50.0, max = 50.0, step = 0.1, category = "Camera")]
+    pub camera_lift: f32,
+}
+
+impl Default for Character2DComponent {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            walk_speed: 6.0,
+            jump_speed: 11.0,
+            move_input: 0.0,
+            jump: false,
+            grounded: false,
+            clamp_camera: true,
+            camera_bounds_min: [-1000.0, -1000.0],
+            camera_bounds_max: [1000.0, 1000.0],
+            camera_aspect: 16.0 / 9.0,
+            camera_lift: 2.0,
+        }
+    }
+}
+
+#[world_component]
+impl Character2DComponent {}

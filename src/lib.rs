@@ -5,6 +5,7 @@
 
 pulsar_plugins::installed!("pulsar-plugin.toml", build);
 
+mod character;
 mod components;
 mod sim;
 
@@ -21,6 +22,10 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
     });
     p.components().class::<Collider2DComponent>(ClassSpec {
         actor: Some(ActorTable::of_world::<Collider2DComponent>()),
+        ..ClassSpec::default()
+    });
+    p.components().class::<Character2DComponent>(ClassSpec {
+        requires: &[RIGID_BODY_2D_CLASS_NAME, COLLIDER_2D_CLASS_NAME],
         ..ClassSpec::default()
     });
 }

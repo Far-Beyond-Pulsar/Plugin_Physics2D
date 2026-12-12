@@ -14,6 +14,7 @@ use pulsar_world_registry::pulsar_scene_model::Transform;
 use pulsar_world_registry::{systems::COMPONENTS, System, SystemContext};
 use rapier2d::prelude::*;
 
+use crate::character;
 use crate::components::*;
 
 /// The level's gravity, metres per second squared.
@@ -25,19 +26,19 @@ const MAX_STEP: f32 = 1.0 / 20.0;
 pub(crate) const STEP: System = System::new("pulsar.physics2d.step", run).after(&[COMPONENTS]);
 
 /// One session's Rapier world.
-struct Session {
-    pipeline: PhysicsPipeline,
+pub(crate) struct Session {
+    pub(crate) pipeline: PhysicsPipeline,
     params: IntegrationParameters,
     islands: IslandManager,
     broad_phase: DefaultBroadPhase,
-    narrow_phase: NarrowPhase,
-    bodies: RigidBodySet,
-    colliders: ColliderSet,
+    pub(crate) narrow_phase: NarrowPhase,
+    pub(crate) bodies: RigidBodySet,
+    pub(crate) colliders: ColliderSet,
     impulse_joints: ImpulseJointSet,
     multibody_joints: MultibodyJointSet,
     ccd: CCDSolver,
     /// The body of each simulated object.
-    owners: HashMap<Entity, RigidBodyHandle>,
+    pub(crate) owners: HashMap<Entity, RigidBodyHandle>,
 }
 
 impl Default for Session {
@@ -186,7 +187,10 @@ fn run(ctx: &mut SystemContext<'_>) {
     if seconds <= 0.0 {
         return;
     }
+    let drivers = character::collect(world);
+    character::drive(session, &drivers);
     session.step(seconds);
+    character::settle(world, session, &drivers);
     for (&owner, &handle) in &session.owners {
         let Some(body) = session.bodies.get(handle) else {
             continue;
