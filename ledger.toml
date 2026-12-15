@@ -1,0 +1,34 @@
+# Physics 2D rows of the SceneDB closure ledger (Pulsar-Native#2312).
+
+[[class]]
+name = "RigidBody2DComponent"
+category = "Physics 2D"
+world_registered = true
+own_gpu_columns = false
+owner = "physics2d_plugin::components"
+disposition = "keep: owns body type and motion settings. Its simulation writes the object transform in X, Y and roll."
+target_contract = ".agents/2D_PLAN.md"
+test = "none: no named test covers this row yet (#2312)"
+status = "unverified"
+
+[[class]]
+name = "Collider2DComponent"
+category = "Physics 2D"
+world_registered = true
+own_gpu_columns = false
+owner = "physics2d_plugin::components"
+disposition = "keep: owns the 2D collision shape and its material. A collider without a body acts as static geometry."
+target_contract = ".agents/2D_PLAN.md"
+test = "none: no named test covers this row yet (#2312)"
+status = "unverified"
+
+[[class]]
+name = "Character2DComponent"
+category = "Physics 2D"
+world_registered = true
+own_gpu_columns = false
+owner = "physics2d_plugin::components"
+disposition = "keep: owns movement, jump and camera settings for the 2D controller. Its class requires a rigid body and collider."
+target_contract = ".agents/2D_PLAN.md"
+test = "none: no named test covers this row yet (#2312)"
+status = "unverified"
