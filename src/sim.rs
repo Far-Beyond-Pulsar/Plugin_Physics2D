@@ -104,7 +104,7 @@ fn add(world: &World, scope: &mut engine_backend::scene::class_spec::SessionScop
     if body_component.is_none() && collider_component.is_none() {
         return;
     }
-    let Some(transform) = world.get::<Transform>(owner).copied() else {
+    let Some(transform) = world.get::<Transform>(owner).map(|t| t.load()) else {
         return;
     };
     let session = scope.get_or_insert_with(Session::default);
@@ -200,6 +200,7 @@ fn run(ctx: &mut SystemContext<'_>) {
         }
         if let Some(mut t) = world.get_mut::<Transform>(owner) {
             let p = body.translation();
+            let t = t.get_mut();
             t.position[0] = f64::from(p.x);
             t.position[1] = f64::from(p.y);
             t.rotation[2] = body.rotation().angle().to_degrees();
@@ -211,6 +212,7 @@ fn run(ctx: &mut SystemContext<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pulsar_world_registry::pulsar_scene_model::TransformValue;
     use pulsar_events::EventHub;
     use pulsar_scenedb::Component;
     use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
@@ -223,7 +225,7 @@ mod tests {
 
     fn object(world: &mut World, x: f64, y: f64) -> Entity {
         let e = world.spawn();
-        world.insert(e, Transform { position: [x, y, 0.0], ..Transform::default() });
+        world.insert(e, Transform::new(TransformValue { position: [x, y, 0.0], ..TransformValue::default() }));
         e
     }
 
@@ -242,10 +244,10 @@ mod tests {
         for _ in 0..240 {
             tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
         }
-        let t = world.get::<Transform>(crate_).unwrap().position;
+        let t = world.get::<Transform>(crate_).unwrap().load().position;
         assert!(t[1] < 5.0, "it fell: {t:?}");
         assert!((t[1] - 1.0).abs() < 0.1, "it rests on the ground (top at 0.5, half 0.5): {t:?}");
         assert_eq!(t[2], 0.0, "Z is untouched");
-        assert_eq!(world.get::<Transform>(ground).unwrap().position, [0.0; 3]);
+        assert_eq!(world.get::<Transform>(ground).unwrap().load().position, [0.0; 3]);
     }
 }

@@ -87,7 +87,7 @@ fn place_camera(world: &mut World, d: &Driver) {
     if !has_camera {
         return;
     }
-    let Some(position) = world.get::<Transform>(d.owner).map(|t| t.position) else { return };
+    let Some(position) = world.get::<Transform>(d.owner).map(|t| t.load().position) else { return };
     let half_height = pulsar_world_registry::get_component_property(world, d.owner, CAMERA, 0, "orthographic_size")
         .ok()
         .and_then(|v| v.as_f64())
