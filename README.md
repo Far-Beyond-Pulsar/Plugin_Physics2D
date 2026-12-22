@@ -15,7 +15,7 @@ at `plugins/vendor/physics2d`; it builds only inside a Pulsar-Native checkout.
 
 - It owns **no render pass**: the step writes the object's `Transform` X, Y and roll, which the sprites plugin's rows already read. Z is never touched.
 - **Requires**: nothing. A project enables or disables it in its `Pulsar.toml` (`[plugins]`).
-- Not yet built: joints, kinematic bodies, collision events, a gravity setting, editor registrations. See `.agents/2D_PLAN.md` in Pulsar-Native.
+- Not yet built: joints, kinematic bodies, collision events, editor registrations. See `.agents/2D_PLAN.md` in Pulsar-Native.
 
 ## Building and testing
 

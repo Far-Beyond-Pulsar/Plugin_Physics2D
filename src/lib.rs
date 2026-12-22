@@ -7,6 +7,8 @@ pulsar_plugins::installed!("pulsar-plugin.toml", build);
 
 mod character;
 mod components;
+#[cfg(feature = "editor")]
+mod editor;
 mod sim;
 
 pub use components::*;
@@ -28,6 +30,8 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
         requires: &[RIGID_BODY_2D_CLASS_NAME, COLLIDER_2D_CLASS_NAME],
         ..ClassSpec::default()
     });
+    #[cfg(feature = "editor")]
+    editor::build(p);
 }
 
 #[cfg(feature = "dll")]

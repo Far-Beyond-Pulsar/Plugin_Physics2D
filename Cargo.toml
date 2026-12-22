@@ -7,12 +7,15 @@ publish = false
 description = "Physics 2D (`pulsar.physics2d`): the plugin's root crate; 2D bodies and colliders, their Rapier 2D simulation"
 
 [features]
-dll = ["dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/shared-dylibs"]
-# No editor registrations yet; the feature exists so the installed set can name it.
-editor = []
+dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/shared-dylibs"]
+# What the level editor shows for the plugin: its World Settings fields. A game
+# links the crate without it, so it takes no editor dependency.
+editor = ["dep:ui_level_editor"]
 
 [dependencies]
 plugin_editor_api = { workspace = true, optional = true }
+# The editor's extension points.
+ui_level_editor = { workspace = true, optional = true }
 pulsar_plugins = { workspace = true }
 engine_class_derive = { workspace = true }
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }

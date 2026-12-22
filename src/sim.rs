@@ -7,18 +7,22 @@
 
 use std::collections::HashMap;
 
-use engine_backend::scene::class_spec::{ActorCx, WorldActor};
+use engine_backend::scene::class_spec::{ActorCx, SessionScope, WorldActor};
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::instances::resolve_instance;
 use pulsar_world_registry::pulsar_scene_model::Transform;
-use pulsar_world_registry::{systems::COMPONENTS, System, SystemContext};
+use pulsar_world_registry::{System, SystemContext, systems::COMPONENTS};
 use rapier2d::prelude::*;
 
 use crate::character;
 use crate::components::*;
 
-/// The level's gravity, metres per second squared.
-const GRAVITY: [f32; 2] = [0.0, -9.81];
+/// The gravity of a level that sets none, metres per second squared.
+pub(crate) const GRAVITY: [f32; 2] = [0.0, -9.81];
+/// The keys of the level's `world_settings` holding its gravity, x then y
+/// (World Settings, "Physics 2D"). The 3D physics plugin's `gravity` is its
+/// own, so a level that set it keeps the 2D world it had.
+pub(crate) const GRAVITY_KEYS: [&str; 2] = ["gravity2d_x", "gravity2d_y"];
 /// A frame longer than this is simulated as this long (a hitch must not
 /// throw bodies through colliders).
 const MAX_STEP: f32 = 1.0 / 20.0;
@@ -60,10 +64,10 @@ impl Default for Session {
 }
 
 impl Session {
-    fn step(&mut self, seconds: f32) {
+    fn step(&mut self, gravity: [f32; 2], seconds: f32) {
         self.params.dt = seconds;
         self.pipeline.step(
-            Vector::new(GRAVITY[0], GRAVITY[1]),
+            Vector::new(gravity[0], gravity[1]),
             &self.params,
             &mut self.islands,
             &mut self.broad_phase,
@@ -92,9 +96,22 @@ impl Session {
     }
 }
 
+/// The level's gravity as its settings hold it; each axis that is absent or
+/// not a number is the default's.
+fn gravity_of(scope: &SessionScope) -> [f32; 2] {
+    std::array::from_fn(|axis| {
+        scope
+            .setting(GRAVITY_KEYS[axis])
+            .and_then(serde_json::Value::as_f64)
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite())
+            .unwrap_or(GRAVITY[axis])
+    })
+}
+
 /// Add `owner` to the simulation from its sibling components. Idempotent: the
 /// body's and the collider's `begin_play` both call it.
-fn add(world: &World, scope: &mut engine_backend::scene::class_spec::SessionScope, owner: Entity) {
+fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
     let body_component = resolve_instance(world, owner, RIGID_BODY_2D_CLASS_NAME, 0)
         .and_then(|e| world.get::<RigidBody2DComponent>(e).cloned())
         .filter(|b| b.enabled);
@@ -126,7 +143,9 @@ fn add(world: &World, scope: &mut engine_backend::scene::class_spec::SessionScop
         .insert(builder.translation(translation).rotation(angle).build());
     if let Some(c) = &collider_component {
         let shape = match c.shape {
-            Shape2D::Box => ColliderBuilder::cuboid(c.half_extents[0].max(1e-3), c.half_extents[1].max(1e-3)),
+            Shape2D::Box => {
+                ColliderBuilder::cuboid(c.half_extents[0].max(1e-3), c.half_extents[1].max(1e-3))
+            }
             Shape2D::Circle => ColliderBuilder::ball(c.radius.max(1e-3)),
         };
         let collider = shape
@@ -181,6 +200,7 @@ fn run(ctx: &mut SystemContext<'_>) {
     let seconds = ctx.delta_seconds.min(MAX_STEP);
     let world: &mut World = &mut *ctx.world;
     let scope = ctx.runtime.scope_mut();
+    let gravity = gravity_of(scope);
     let Some(session) = scope.resource_mut::<Session>() else {
         return;
     };
@@ -189,7 +209,7 @@ fn run(ctx: &mut SystemContext<'_>) {
     }
     let drivers = character::collect(world);
     character::drive(session, &drivers);
-    session.step(seconds);
+    session.step(gravity, seconds);
     character::settle(world, session, &drivers);
     for (&owner, &handle) in &session.owners {
         let Some(body) = session.bodies.get(handle) else {
@@ -208,15 +228,14 @@ fn run(ctx: &mut SystemContext<'_>) {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pulsar_world_registry::pulsar_scene_model::TransformValue;
     use pulsar_events::EventHub;
     use pulsar_scenedb::Component;
+    use pulsar_world_registry::pulsar_scene_model::TransformValue;
     use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
-    use pulsar_world_registry::{tick_live_components, ComponentRuntimeState};
+    use pulsar_world_registry::{ComponentRuntimeState, tick_live_components};
 
     fn attach<T: Component>(world: &mut World, owner: Entity, class: &str, value: T) {
         let instance = attachments::spawn_instance(world, owner, NewInstance::new(class)).unwrap();
@@ -225,7 +244,13 @@ mod tests {
 
     fn object(world: &mut World, x: f64, y: f64) -> Entity {
         let e = world.spawn();
-        world.insert(e, Transform::new(TransformValue { position: [x, y, 0.0], ..TransformValue::default() }));
+        world.insert(
+            e,
+            Transform::new(TransformValue {
+                position: [x, y, 0.0],
+                ..TransformValue::default()
+            }),
+        );
         e
     }
 
@@ -234,20 +259,86 @@ mod tests {
         let mut world = World::new();
         let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
         let ground = object(&mut world, 0.0, 0.0);
-        attach(&mut world, ground, COLLIDER_2D_CLASS_NAME, Collider2DComponent {
-            half_extents: [20.0, 0.5],
-            ..Default::default()
-        });
+        attach(
+            &mut world,
+            ground,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent {
+                half_extents: [20.0, 0.5],
+                ..Default::default()
+            },
+        );
         let crate_ = object(&mut world, 0.0, 5.0);
-        attach(&mut world, crate_, COLLIDER_2D_CLASS_NAME, Collider2DComponent::default());
-        attach(&mut world, crate_, RIGID_BODY_2D_CLASS_NAME, RigidBody2DComponent::default());
+        attach(
+            &mut world,
+            crate_,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent::default(),
+        );
+        attach(
+            &mut world,
+            crate_,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent::default(),
+        );
         for _ in 0..240 {
             tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
         }
         let t = world.get::<Transform>(crate_).unwrap().load().position;
         assert!(t[1] < 5.0, "it fell: {t:?}");
-        assert!((t[1] - 1.0).abs() < 0.1, "it rests on the ground (top at 0.5, half 0.5): {t:?}");
+        assert!(
+            (t[1] - 1.0).abs() < 0.1,
+            "it rests on the ground (top at 0.5, half 0.5): {t:?}"
+        );
         assert_eq!(t[2], 0.0, "Z is untouched");
-        assert_eq!(world.get::<Transform>(ground).unwrap().load().position, [0.0; 3]);
+        assert_eq!(
+            world.get::<Transform>(ground).unwrap().load().position,
+            [0.0; 3]
+        );
+    }
+
+    /// One dynamic body in a level with `settings`: where it is after a second.
+    fn fall(settings: serde_json::Value) -> [f64; 3] {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        state.set_settings(settings);
+        let ball = object(&mut world, 0.0, 0.0);
+        attach(
+            &mut world,
+            ball,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent::default(),
+        );
+        attach(
+            &mut world,
+            ball,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent::default(),
+        );
+        for _ in 0..60 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        world.get::<Transform>(ball).unwrap().load().position
+    }
+
+    #[test]
+    fn the_levels_gravity_moves_its_bodies() {
+        let default = fall(serde_json::Value::Null);
+        assert!(
+            default[1] < -4.0 && default[0] == 0.0,
+            "default gravity: {default:?}"
+        );
+        // The 3D plugin's `gravity` is not the 2D world's.
+        let other = fall(serde_json::json!({ "gravity": [0.0, 0.0, 0.0] }));
+        assert_eq!(other, default);
+        let none = fall(serde_json::json!({ "gravity2d_y": 0.0 }));
+        assert_eq!(none, [0.0; 3], "no gravity");
+        let sideways = fall(serde_json::json!({ "gravity2d_x": 9.81, "gravity2d_y": 0.0 }));
+        assert!(sideways[0] > 4.0 && sideways[1] == 0.0, "{sideways:?}");
+        let up = fall(serde_json::json!({ "gravity2d_y": 1.62 }));
+        assert!(
+            up[1] > 0.5 && up[1] < -default[1],
+            "weak and upwards: {up:?}"
+        );
     }
 }
