@@ -7,18 +7,27 @@
 
 use std::collections::HashMap;
 
-use engine_backend::scene::class_spec::{ActorCx, WorldActor};
+use engine_backend::scene::class_spec::{ActorCx, SessionScope, WorldActor};
+use pulsar_events::EventHub;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::instances::resolve_instance;
 use pulsar_world_registry::pulsar_scene_model::Transform;
-use pulsar_world_registry::{systems::COMPONENTS, System, SystemContext};
+use pulsar_world_registry::{System, SystemContext, systems::COMPONENTS};
 use rapier2d::prelude::*;
 
 use crate::character;
 use crate::components::*;
+use crate::events::{self, Collector, EventIds, Touch};
+use crate::joints::Joint;
+use crate::layers::Layers;
+use crate::shapes;
 
-/// The level's gravity, metres per second squared.
-const GRAVITY: [f32; 2] = [0.0, -9.81];
+/// The gravity of a level that sets none, metres per second squared.
+pub(crate) const GRAVITY: [f32; 2] = [0.0, -9.81];
+/// The keys of the level's `world_settings` holding its gravity, x then y
+/// (World Settings, "Physics 2D"). The 3D physics plugin's `gravity` is its
+/// own, so a level that set it keeps the 2D world it had.
+pub(crate) const GRAVITY_KEYS: [&str; 2] = ["gravity2d_x", "gravity2d_y"];
 /// A frame longer than this is simulated as this long (a hitch must not
 /// throw bodies through colliders).
 const MAX_STEP: f32 = 1.0 / 20.0;
@@ -29,16 +38,38 @@ pub(crate) const STEP: System = System::new("pulsar.physics2d.step", run).after(
 pub(crate) struct Session {
     pub(crate) pipeline: PhysicsPipeline,
     params: IntegrationParameters,
-    islands: IslandManager,
+    pub(crate) islands: IslandManager,
     broad_phase: DefaultBroadPhase,
     pub(crate) narrow_phase: NarrowPhase,
     pub(crate) bodies: RigidBodySet,
     pub(crate) colliders: ColliderSet,
-    impulse_joints: ImpulseJointSet,
-    multibody_joints: MultibodyJointSet,
+    pub(crate) impulse_joints: ImpulseJointSet,
+    pub(crate) multibody_joints: MultibodyJointSet,
     ccd: CCDSolver,
     /// The body of each simulated object.
     pub(crate) owners: HashMap<Entity, RigidBodyHandle>,
+    /// The joints playing components ask for, by component instance.
+    pub(crate) joints: HashMap<Entity, Joint>,
+    /// Bodies came or went since the joints were last connected.
+    bodies_changed: bool,
+    /// Whose each collider is, for events.
+    tags: HashMap<ColliderHandle, Tag>,
+    /// Colliders removed since the last step, whose tags the step's "stopped
+    /// touching" events still need.
+    gone: Vec<ColliderHandle>,
+    collector: Collector,
+    /// The project's collision layers, read when the session starts.
+    layers: Layers,
+    /// The hub the events are registered on, and their ids there.
+    events: Option<(EventHub, EventIds)>,
+}
+
+/// Whose a collider is.
+#[derive(Clone, Copy)]
+struct Tag {
+    owner: Entity,
+    component: Entity,
+    sensor: bool,
 }
 
 impl Default for Session {
@@ -55,15 +86,22 @@ impl Default for Session {
             multibody_joints: MultibodyJointSet::new(),
             ccd: CCDSolver::new(),
             owners: HashMap::new(),
+            joints: HashMap::new(),
+            bodies_changed: false,
+            tags: HashMap::new(),
+            gone: Vec::new(),
+            collector: Collector::default(),
+            layers: Layers::from_config(engine_state::settings::global_config()),
+            events: None,
         }
     }
 }
 
 impl Session {
-    fn step(&mut self, seconds: f32) {
+    fn step(&mut self, gravity: [f32; 2], seconds: f32) {
         self.params.dt = seconds;
         self.pipeline.step(
-            Vector::new(GRAVITY[0], GRAVITY[1]),
+            Vector::new(gravity[0], gravity[1]),
             &self.params,
             &mut self.islands,
             &mut self.broad_phase,
@@ -74,12 +112,50 @@ impl Session {
             &mut self.multibody_joints,
             &mut self.ccd,
             &(),
-            &(),
+            &self.collector,
         );
+    }
+
+    /// Publish what started and stopped touching in the last step.
+    fn report(&mut self, hub: &EventHub) {
+        if self.events.as_ref().is_none_or(|(on, _)| !on.ptr_eq(hub)) {
+            self.events = Some((hub.clone(), events::register_all(hub)));
+        }
+        let happened = self
+            .collector
+            .0
+            .lock()
+            .map(|mut events| std::mem::take(&mut *events))
+            .unwrap_or_default();
+        if let Some((_, ids)) = &self.events {
+            for event in happened {
+                let (Some(&a), Some(&b)) = (
+                    self.tags.get(&event.collider1()),
+                    self.tags.get(&event.collider2()),
+                ) else {
+                    continue;
+                };
+                let touch = Touch::of(a.sensor || b.sensor, event.started());
+                events::publish(hub, ids, touch, a.owner, a.component, b.owner);
+                events::publish(hub, ids, touch, b.owner, b.component, a.owner);
+            }
+        }
+        for collider in self.gone.drain(..) {
+            self.tags.remove(&collider);
+        }
+    }
+
+    /// Nothing is simulated or asked for.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.owners.is_empty() && self.joints.is_empty()
     }
 
     fn remove(&mut self, owner: Entity) {
         if let Some(handle) = self.owners.remove(&owner) {
+            self.bodies_changed = true;
+            if let Some(body) = self.bodies.get(handle) {
+                self.gone.extend_from_slice(body.colliders());
+            }
             self.bodies.remove(
                 handle,
                 &mut self.islands,
@@ -92,15 +168,28 @@ impl Session {
     }
 }
 
+/// The level's gravity as its settings hold it; each axis that is absent or
+/// not a number is the default's.
+fn gravity_of(scope: &SessionScope) -> [f32; 2] {
+    std::array::from_fn(|axis| {
+        scope
+            .setting(GRAVITY_KEYS[axis])
+            .and_then(serde_json::Value::as_f64)
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite())
+            .unwrap_or(GRAVITY[axis])
+    })
+}
+
 /// Add `owner` to the simulation from its sibling components. Idempotent: the
 /// body's and the collider's `begin_play` both call it.
-fn add(world: &World, scope: &mut engine_backend::scene::class_spec::SessionScope, owner: Entity) {
+fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
     let body_component = resolve_instance(world, owner, RIGID_BODY_2D_CLASS_NAME, 0)
         .and_then(|e| world.get::<RigidBody2DComponent>(e).cloned())
         .filter(|b| b.enabled);
     let collider_component = resolve_instance(world, owner, COLLIDER_2D_CLASS_NAME, 0)
-        .and_then(|e| world.get::<Collider2DComponent>(e).cloned())
-        .filter(|c| c.enabled);
+        .and_then(|e| Some((e, world.get::<Collider2DComponent>(e).cloned()?)))
+        .filter(|(_, c)| c.enabled);
     if body_component.is_none() && collider_component.is_none() {
         return;
     }
@@ -119,27 +208,55 @@ fn add(world: &World, scope: &mut engine_backend::scene::class_spec::SessionScop
             .linear_damping(b.linear_damping)
             .angular_damping(b.angular_damping)
             .lock_rotations_if(b.fixed_rotation),
+        Some(b) if b.body_type == BodyType2D::Kinematic => {
+            RigidBodyBuilder::kinematic_position_based()
+        }
         _ => RigidBodyBuilder::fixed(),
     };
     let handle = session
         .bodies
         .insert(builder.translation(translation).rotation(angle).build());
-    if let Some(c) = &collider_component {
-        let shape = match c.shape {
-            Shape2D::Box => ColliderBuilder::cuboid(c.half_extents[0].max(1e-3), c.half_extents[1].max(1e-3)),
-            Shape2D::Circle => ColliderBuilder::ball(c.radius.max(1e-3)),
-        };
+    let shape = collider_component.as_ref().and_then(|(instance, c)| {
+        let shape = shapes::builder(c);
+        if shape.is_none() {
+            tracing::warn!(
+                "physics2d: a {:?} collider needs more points to make a shape",
+                c.shape
+            );
+        }
+        Some((*instance, c, shape?))
+    });
+    if let Some((instance, c, shape)) = shape {
         let collider = shape
             .friction(c.friction)
             .restitution(c.restitution)
             .density(c.density)
             .sensor(c.sensor)
+            .collision_groups(session.layers.groups(&c.layer))
+            .active_events(ActiveEvents::COLLISION_EVENTS)
+            // By default Rapier skips pairs with no dynamic body: a trigger
+            // must see a kinematic platform or character. Two static
+            // colliders are still not tested.
+            .active_collision_types(
+                ActiveCollisionTypes::default()
+                    | ActiveCollisionTypes::KINEMATIC_FIXED
+                    | ActiveCollisionTypes::KINEMATIC_KINEMATIC,
+            )
             .build();
-        session
+        let collider = session
             .colliders
             .insert_with_parent(collider, handle, &mut session.bodies);
+        session.tags.insert(
+            collider,
+            Tag {
+                owner,
+                component: instance,
+                sensor: c.sensor,
+            },
+        );
     }
     session.owners.insert(owner, handle);
+    session.bodies_changed = true;
 }
 
 /// `lock_rotations` only when `locked`.
@@ -164,7 +281,7 @@ macro_rules! lifecycle {
                 let scope = cx.session();
                 let empty = scope.resource_mut::<Session>().map(|s| {
                     s.remove(owner);
-                    s.owners.is_empty()
+                    s.is_empty()
                 });
                 if empty == Some(true) {
                     scope.remove_resource::<Session>();
@@ -175,21 +292,46 @@ macro_rules! lifecycle {
 }
 lifecycle!(RigidBody2DComponent, Collider2DComponent);
 
+/// Aim each kinematic body at where its object's transform now is; the step
+/// gives it the velocity that gets it there, which is what pushes others.
+fn follow_transforms(world: &World, session: &mut Session) {
+    for (&owner, &handle) in &session.owners {
+        let Some(body) = session.bodies.get_mut(handle) else {
+            continue;
+        };
+        if !body.is_kinematic() {
+            continue;
+        }
+        let Some(t) = world.get::<Transform>(owner).map(|t| t.load()) else {
+            continue;
+        };
+        body.set_next_kinematic_position(Pose::new(
+            Vector::new(t.position[0] as f32, t.position[1] as f32),
+            t.rotation[2].to_radians(),
+        ));
+    }
+}
+
 /// One frame: step the world and write each dynamic body back to its object.
 fn run(ctx: &mut SystemContext<'_>) {
     profiling::profile_scope!("Physics2D::Tick");
     let seconds = ctx.delta_seconds.min(MAX_STEP);
     let world: &mut World = &mut *ctx.world;
     let scope = ctx.runtime.scope_mut();
+    let gravity = gravity_of(scope);
     let Some(session) = scope.resource_mut::<Session>() else {
         return;
     };
     if seconds <= 0.0 {
         return;
     }
+    if std::mem::take(&mut session.bodies_changed) {
+        session.connect_joints(world);
+    }
     let drivers = character::collect(world);
     character::drive(session, &drivers);
-    session.step(seconds);
+    follow_transforms(world, session);
+    session.step(gravity, seconds);
     character::settle(world, session, &drivers);
     for (&owner, &handle) in &session.owners {
         let Some(body) = session.bodies.get(handle) else {
@@ -206,26 +348,34 @@ fn run(ctx: &mut SystemContext<'_>) {
             t.rotation[2] = body.rotation().angle().to_degrees();
         }
     }
+    // After the write-back, so a handler sees where things are.
+    session.report(ctx.events);
 }
 
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use pulsar_world_registry::pulsar_scene_model::TransformValue;
     use pulsar_events::EventHub;
+    use pulsar_events::gamma::{Channel, DynValue, SubscribeOptions};
     use pulsar_scenedb::Component;
+    use pulsar_world_registry::pulsar_scene_model::TransformValue;
     use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
-    use pulsar_world_registry::{tick_live_components, ComponentRuntimeState};
+    use pulsar_world_registry::{ComponentRuntimeState, tick_live_components};
 
-    fn attach<T: Component>(world: &mut World, owner: Entity, class: &str, value: T) {
+    pub(crate) fn attach<T: Component>(world: &mut World, owner: Entity, class: &str, value: T) {
         let instance = attachments::spawn_instance(world, owner, NewInstance::new(class)).unwrap();
         world.insert(instance, value);
     }
 
-    fn object(world: &mut World, x: f64, y: f64) -> Entity {
+    pub(crate) fn object(world: &mut World, x: f64, y: f64) -> Entity {
         let e = world.spawn();
-        world.insert(e, Transform::new(TransformValue { position: [x, y, 0.0], ..TransformValue::default() }));
+        world.insert(
+            e,
+            Transform::new(TransformValue {
+                position: [x, y, 0.0],
+                ..TransformValue::default()
+            }),
+        );
         e
     }
 
@@ -234,20 +384,347 @@ mod tests {
         let mut world = World::new();
         let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
         let ground = object(&mut world, 0.0, 0.0);
-        attach(&mut world, ground, COLLIDER_2D_CLASS_NAME, Collider2DComponent {
-            half_extents: [20.0, 0.5],
-            ..Default::default()
-        });
+        attach(
+            &mut world,
+            ground,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent {
+                half_extents: [20.0, 0.5],
+                ..Default::default()
+            },
+        );
         let crate_ = object(&mut world, 0.0, 5.0);
-        attach(&mut world, crate_, COLLIDER_2D_CLASS_NAME, Collider2DComponent::default());
-        attach(&mut world, crate_, RIGID_BODY_2D_CLASS_NAME, RigidBody2DComponent::default());
+        attach(
+            &mut world,
+            crate_,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent::default(),
+        );
+        attach(
+            &mut world,
+            crate_,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent::default(),
+        );
         for _ in 0..240 {
             tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
         }
         let t = world.get::<Transform>(crate_).unwrap().load().position;
         assert!(t[1] < 5.0, "it fell: {t:?}");
-        assert!((t[1] - 1.0).abs() < 0.1, "it rests on the ground (top at 0.5, half 0.5): {t:?}");
+        assert!(
+            (t[1] - 1.0).abs() < 0.1,
+            "it rests on the ground (top at 0.5, half 0.5): {t:?}"
+        );
         assert_eq!(t[2], 0.0, "Z is untouched");
-        assert_eq!(world.get::<Transform>(ground).unwrap().load().position, [0.0; 3]);
+        assert_eq!(
+            world.get::<Transform>(ground).unwrap().load().position,
+            [0.0; 3]
+        );
+    }
+
+    /// One dynamic body in a level with `settings`: where it is after a second.
+    fn fall(settings: serde_json::Value) -> [f64; 3] {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        state.set_settings(settings);
+        let ball = object(&mut world, 0.0, 0.0);
+        attach(
+            &mut world,
+            ball,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent::default(),
+        );
+        attach(
+            &mut world,
+            ball,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent::default(),
+        );
+        for _ in 0..60 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        world.get::<Transform>(ball).unwrap().load().position
+    }
+
+    #[test]
+    fn a_kinematic_body_follows_its_transform_and_carries_what_stands_on_it() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let platform = object(&mut world, 0.0, 0.0);
+        attach(
+            &mut world,
+            platform,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent {
+                half_extents: [3.0, 0.5],
+                ..Default::default()
+            },
+        );
+        attach(
+            &mut world,
+            platform,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent {
+                body_type: BodyType2D::Kinematic,
+                ..Default::default()
+            },
+        );
+        let crate_ = object(&mut world, 0.0, 1.0);
+        attach(
+            &mut world,
+            crate_,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent::default(),
+        );
+        attach(
+            &mut world,
+            crate_,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent::default(),
+        );
+        // Gravity does not move it.
+        for _ in 0..30 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        assert_eq!(
+            world.get::<Transform>(platform).unwrap().load().position,
+            [0.0; 3]
+        );
+        // Raised one unit a second.
+        for frame in 1..=120 {
+            world
+                .get_mut::<Transform>(platform)
+                .unwrap()
+                .get_mut()
+                .position[1] = f64::from(frame) / 60.0;
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        let at = |world: &World, e| world.get::<Transform>(e).unwrap().load().position;
+        assert_eq!(at(&world, platform)[1], 2.0, "the script's value is kept");
+        let top = at(&world, crate_)[1];
+        assert!((top - 3.0).abs() < 0.15, "the crate rides it: {top}");
+    }
+
+    /// Everything `entity` hears of `touch`: the `other` of each event.
+    fn listen(
+        hub: &EventHub,
+        touch: Touch,
+        entity: Entity,
+    ) -> (std::sync::Arc<std::sync::Mutex<Vec<DynValue>>>, impl Sized) {
+        let id = hub
+            .descriptor_by_name(&touch.qualified_name())
+            .expect("registered in the physics2d namespace")
+            .id;
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&heard);
+        let subscription = hub.bus().subscribe_dyn(
+            id,
+            SubscribeOptions::channel(Channel::Entity(entity.bits())),
+            move |event| log.lock().unwrap().push(event.fields[2].clone()),
+        );
+        (heard, subscription)
+    }
+
+    #[test]
+    fn landing_is_a_collision_and_passing_through_a_sensor_a_trigger() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let _ = events::register_all(&hub);
+        let ground = object(&mut world, 0.0, 0.0);
+        attach(
+            &mut world,
+            ground,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent {
+                half_extents: [20.0, 0.5],
+                ..Default::default()
+            },
+        );
+        let zone = object(&mut world, 0.0, 3.0);
+        attach(
+            &mut world,
+            zone,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent {
+                half_extents: [2.0, 0.5],
+                sensor: true,
+                ..Default::default()
+            },
+        );
+        let crate_ = object(&mut world, 0.0, 6.0);
+        attach(
+            &mut world,
+            crate_,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent::default(),
+        );
+        attach(
+            &mut world,
+            crate_,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent::default(),
+        );
+        let (entered, _a) = listen(&hub, Touch::TriggerEnter, zone);
+        let (left, _b) = listen(&hub, Touch::TriggerExit, zone);
+        let (seen, _c) = listen(&hub, Touch::TriggerEnter, crate_);
+        let (landed, _d) = listen(&hub, Touch::CollisionEnter, crate_);
+        let (lifted, _e) = listen(&hub, Touch::CollisionExit, ground);
+        for _ in 0..180 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        let other = |e: Entity| vec![DynValue::U64(e.bits())];
+        assert_eq!(*entered.lock().unwrap(), other(crate_));
+        assert_eq!(*left.lock().unwrap(), other(crate_));
+        assert_eq!(*seen.lock().unwrap(), other(zone), "both sides hear it");
+        assert_eq!(*landed.lock().unwrap(), other(ground));
+        assert!(lifted.lock().unwrap().is_empty());
+        // Taking the crate away ends the contact.
+        for instance in attachments::instances(&world, crate_) {
+            attachments::detach(&mut world, instance);
+        }
+        for _ in 0..2 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        assert_eq!(*lifted.lock().unwrap(), other(crate_));
+    }
+
+    #[test]
+    fn a_collider_falls_through_the_layer_it_ignores() {
+        let config = engine_state::settings::global_config();
+        crate::layers::register(config);
+        let owner = config
+            .owner_handle(engine_state::settings::NS_PROJECT, crate::layers::OWNER)
+            .unwrap();
+        // Only these tests name these layers, and others use Default.
+        owner.set("layers", "Ghost, Floor").unwrap();
+        owner.set("ignored_layer_pairs", "Ghost/Floor").unwrap();
+
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let on = |layer: &str, half_extents: [f32; 2]| Collider2DComponent {
+            layer: layer.to_string(),
+            half_extents,
+            ..Default::default()
+        };
+        let floor = object(&mut world, 0.0, 0.0);
+        attach(
+            &mut world,
+            floor,
+            COLLIDER_2D_CLASS_NAME,
+            on("Floor", [20.0, 0.5]),
+        );
+        let bodies = [("Ghost", -3.0), ("Default", 3.0)].map(|(layer, x)| {
+            let e = object(&mut world, x, 3.0);
+            attach(&mut world, e, COLLIDER_2D_CLASS_NAME, on(layer, [0.5, 0.5]));
+            attach(
+                &mut world,
+                e,
+                RIGID_BODY_2D_CLASS_NAME,
+                RigidBody2DComponent::default(),
+            );
+            e
+        });
+        for _ in 0..180 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        let [ghost, solid] = bodies.map(|e| world.get::<Transform>(e).unwrap().load().position[1]);
+        assert!(ghost < -5.0, "it passed through: {ghost}");
+        assert!((solid - 1.0).abs() < 0.1, "it landed: {solid}");
+    }
+
+    /// Drop a box with `shape` at `at` onto `ground` and return where it is
+    /// after three seconds.
+    fn drop_onto(
+        ground: Collider2DComponent,
+        shape: Collider2DComponent,
+        at: [f64; 2],
+    ) -> [f64; 3] {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let floor = object(&mut world, 0.0, 0.0);
+        attach(&mut world, floor, COLLIDER_2D_CLASS_NAME, ground);
+        let body = object(&mut world, at[0], at[1]);
+        attach(&mut world, body, COLLIDER_2D_CLASS_NAME, shape);
+        attach(
+            &mut world,
+            body,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent {
+                fixed_rotation: true,
+                ..Default::default()
+            },
+        );
+        for _ in 0..180 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        world.get::<Transform>(body).unwrap().load().position
+    }
+
+    #[test]
+    fn capsules_polygons_and_chains_collide() {
+        let slab = || Collider2DComponent {
+            half_extents: [20.0, 0.5],
+            ..Default::default()
+        };
+        // Half height 1 and radius 0.5: the centre rests 1.5 above the top.
+        let capsule = Collider2DComponent {
+            shape: Shape2D::Capsule,
+            half_height: 1.0,
+            radius: 0.5,
+            ..Default::default()
+        };
+        let at = drop_onto(slab(), capsule, [0.0, 4.0]);
+        assert!((at[1] - 2.0).abs() < 0.1, "capsule: {at:?}");
+
+        // A triangle whose base is 1 below its origin.
+        let triangle = Collider2DComponent {
+            shape: Shape2D::Polygon,
+            points: vec![[-1.0, -1.0], [1.0, -1.0], [0.0, 1.0]],
+            ..Default::default()
+        };
+        let at = drop_onto(slab(), triangle, [0.0, 4.0]);
+        assert!((at[1] - 1.5).abs() < 0.1, "polygon: {at:?}");
+
+        // A valley of line segments holds a circle at its bottom.
+        let valley = Collider2DComponent {
+            shape: Shape2D::Chain,
+            points: vec![[-6.0, 3.0], [-2.0, 0.0], [2.0, 0.0], [6.0, 3.0]],
+            ..Default::default()
+        };
+        let ball = Collider2DComponent {
+            shape: Shape2D::Circle,
+            ..Default::default()
+        };
+        let at = drop_onto(valley, ball, [0.0, 3.0]);
+        assert!((at[1] - 0.5).abs() < 0.1, "chain: {at:?}");
+
+        // Points on one line make no polygon.
+        let flat = Collider2DComponent {
+            shape: Shape2D::Polygon,
+            points: vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]],
+            ..Default::default()
+        };
+        assert!(shapes::builder(&flat).is_none());
+    }
+
+    #[test]
+    fn the_levels_gravity_moves_its_bodies() {
+        let default = fall(serde_json::Value::Null);
+        assert!(
+            default[1] < -4.0 && default[0] == 0.0,
+            "default gravity: {default:?}"
+        );
+        // The 3D plugin's `gravity` is not the 2D world's.
+        let other = fall(serde_json::json!({ "gravity": [0.0, 0.0, 0.0] }));
+        assert_eq!(other, default);
+        let none = fall(serde_json::json!({ "gravity2d_y": 0.0 }));
+        assert_eq!(none, [0.0; 3], "no gravity");
+        let sideways = fall(serde_json::json!({ "gravity2d_x": 9.81, "gravity2d_y": 0.0 }));
+        assert!(sideways[0] > 4.0 && sideways[1] == 0.0, "{sideways:?}");
+        let up = fall(serde_json::json!({ "gravity2d_y": 1.62 }));
+        assert!(
+            up[1] > 0.5 && up[1] < -default[1],
+            "weak and upwards: {up:?}"
+        );
     }
 }

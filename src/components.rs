@@ -15,6 +15,9 @@ pub enum BodyType2D {
     Dynamic,
     /// Never moves.
     Static,
+    /// Moved by writing the object's transform (a moving platform, a door):
+    /// it pushes dynamic bodies and nothing pushes it.
+    Kinematic,
 }
 
 /// A collider's shape.
@@ -25,6 +28,14 @@ pub enum Shape2D {
     Box,
     /// A disc of `radius`.
     Circle,
+    /// An upright pill: a segment of `half_height` either side of the centre,
+    /// rounded by `radius`.
+    Capsule,
+    /// The convex hull of `points` (three or more).
+    Polygon,
+    /// The open line through `points` in order: terrain. It has no area or
+    /// mass, so give it to static or kinematic objects.
+    Chain,
 }
 
 /// A 2D body: the object's x, y and roll are simulated while it plays.
@@ -73,9 +84,15 @@ pub struct Collider2DComponent {
     /// Half width and half height, world units (box).
     #[property(category = "Shape")]
     pub half_extents: [f32; 2],
-    /// Radius, world units (circle).
+    /// Radius, world units (circle and capsule).
     #[property(min = 0.001, max = 10000.0, step = 0.01, category = "Shape")]
     pub radius: f32,
+    /// Half the straight part of a capsule, world units.
+    #[property(min = 0.001, max = 10000.0, step = 0.01, category = "Shape")]
+    pub half_height: f32,
+    /// The corners of a polygon or chain, in the object's space.
+    #[property(category = "Shape")]
+    pub points: Vec<[f32; 2]>,
     #[property(min = 0.0, max = 10.0, step = 0.01, category = "Material")]
     pub friction: f32,
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Material")]
@@ -85,6 +102,10 @@ pub struct Collider2DComponent {
     /// Detects overlaps, does not push.
     #[property(category = "Shape")]
     pub sensor: bool,
+    /// The collision layer it is on (Project Settings, "Physics 2D"); empty:
+    /// `Default`.
+    #[property(category = "Shape")]
+    pub layer: String,
 }
 
 impl Default for Collider2DComponent {
@@ -94,10 +115,13 @@ impl Default for Collider2DComponent {
             shape: Shape2D::Box,
             half_extents: [0.5, 0.5],
             radius: 0.5,
+            half_height: 0.5,
+            points: Vec::new(),
             friction: 0.5,
             restitution: 0.0,
             density: 1.0,
             sensor: false,
+            layer: String::new(),
         }
     }
 }
@@ -176,3 +200,91 @@ impl Default for Character2DComponent {
 
 #[world_component]
 impl Character2DComponent {}
+
+pub const JOINT_2D_CLASS_NAME: &str = "Joint2DComponent";
+
+/// How a joint constrains its two bodies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable, Default)]
+pub enum Joint2DKind {
+    /// Turns about the anchor: a wheel, a door, a chain link. Limits are
+    /// angles in degrees from the start.
+    #[default]
+    Pin,
+    /// Holds the bodies as they are.
+    Weld,
+    /// Slides along `axis` without turning. Limits are distances.
+    Slider,
+    /// Pulls the anchors `length` apart with `stiffness` and `damping`.
+    Spring,
+    /// Keeps the anchors at most `length` apart.
+    Rope,
+}
+
+/// A joint between this object's body and another's, or the world.
+#[engine_class(category = "Physics 2D", clone, debug, serialize, deserialize)]
+#[category("Joint", category_color = "#F4C542")]
+#[category("Limits", category_color = "#A78BFA")]
+#[category("Spring", category_color = "#4ECDC4", default_collapsed = true)]
+#[serde(default)]
+pub struct Joint2DComponent {
+    #[property(category = "Joint")]
+    pub enabled: bool,
+    #[property(category = "Joint")]
+    pub kind: Joint2DKind,
+    /// Name of the object this joint connects to. Empty: the world.
+    #[property(category = "Joint")]
+    pub connected_object: String,
+    /// The joint's point on this object, in its space.
+    #[property(category = "Joint")]
+    pub anchor: [f32; 2],
+    /// Take the other end to be where `anchor` is when play starts.
+    #[property(category = "Joint")]
+    pub auto_connected_anchor: bool,
+    /// The other end when not automatic: in the connected object's space, or
+    /// a world position.
+    #[property(category = "Joint")]
+    pub connected_anchor: [f32; 2],
+    /// The slider's direction, in this object's space.
+    #[property(category = "Joint")]
+    pub axis: [f32; 2],
+    /// Whether the two joined bodies still collide.
+    #[property(category = "Joint")]
+    pub collide_connected: bool,
+    #[property(category = "Limits")]
+    pub limits_enabled: bool,
+    #[property(min = -100000.0, max = 100000.0, step = 0.1, category = "Limits")]
+    pub limit_min: f32,
+    #[property(min = -100000.0, max = 100000.0, step = 0.1, category = "Limits")]
+    pub limit_max: f32,
+    /// A spring's rest length, or a rope's longest.
+    #[property(min = 0.0, max = 100000.0, step = 0.01, category = "Spring")]
+    pub length: f32,
+    #[property(min = 0.0, max = 1000000.0, step = 0.1, category = "Spring")]
+    pub stiffness: f32,
+    #[property(min = 0.0, max = 1000000.0, step = 0.1, category = "Spring")]
+    pub damping: f32,
+}
+
+impl Default for Joint2DComponent {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            kind: Joint2DKind::Pin,
+            connected_object: String::new(),
+            anchor: [0.0; 2],
+            auto_connected_anchor: true,
+            connected_anchor: [0.0; 2],
+            axis: [1.0, 0.0],
+            collide_connected: false,
+            limits_enabled: false,
+            limit_min: -45.0,
+            limit_max: 45.0,
+            length: 1.0,
+            stiffness: 100.0,
+            damping: 5.0,
+        }
+    }
+}
+
+#[world_component]
+impl Joint2DComponent {}
