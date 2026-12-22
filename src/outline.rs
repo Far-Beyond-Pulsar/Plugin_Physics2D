@@ -4,7 +4,8 @@
 //! objects moving costs only a look at the journals.
 //!
 //! An outline is placed as the simulation places the body: the object's own
-//! `Transform` X, Y and roll (parents and scale take no part).
+//! `Transform` X, Y and roll (parents and scale take no part), with the
+//! collider's offset turned with it.
 
 use std::collections::HashSet;
 
@@ -25,6 +26,16 @@ const CIRCLE_SEGMENTS: usize = 32;
 /// The outline of `collider` in its object's space: points, and whether the
 /// last joins the first.
 pub(crate) fn outline(collider: &Collider2DComponent) -> (Vec<[f32; 2]>, bool) {
+    let (mut points, closed) = centred(collider);
+    let [x, y] = shapes::offset(collider);
+    for p in &mut points {
+        *p = [p[0] + x, p[1] + y];
+    }
+    (points, closed)
+}
+
+/// The outline around the shape's own origin.
+fn centred(collider: &Collider2DComponent) -> (Vec<[f32; 2]>, bool) {
     use std::f32::consts::{PI, TAU};
     let radius = collider.radius.max(1e-3);
     let points = match collider.shape {
@@ -238,6 +249,65 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(extent(chain), (3.0, 2.0, false));
+    }
+
+    #[test]
+    fn an_offset_moves_every_shapes_outline_and_turns_with_the_object() {
+        let points = vec![[0.0, 0.0], [3.0, 0.0], [0.0, 2.0]];
+        for shape in [
+            Shape2D::Box,
+            Shape2D::Circle,
+            Shape2D::Capsule,
+            Shape2D::Polygon,
+            Shape2D::Chain,
+        ] {
+            let at = |offset| {
+                outline(&Collider2DComponent {
+                    shape,
+                    offset,
+                    points: points.clone(),
+                    ..Default::default()
+                })
+                .0
+            };
+            let (plain, moved) = (at([0.0; 2]), at([5.0, -2.0]));
+            assert_eq!(plain.len(), moved.len(), "{shape:?}");
+            for (a, b) in plain.iter().zip(&moved) {
+                assert!(
+                    (b[0] - a[0] - 5.0).abs() < 1e-4 && (b[1] - a[1] + 2.0).abs() < 1e-4,
+                    "{shape:?}: {a:?} {b:?}"
+                );
+            }
+        }
+
+        // A quarter turn: an offset along the object's x is up in the world.
+        let mut world = World::new();
+        let owner = world.spawn();
+        world.insert(
+            owner,
+            Transform::new(TransformValue {
+                rotation: [0.0, 0.0, 90.0],
+                scale: [3.0, 3.0, 1.0],
+                ..TransformValue::default()
+            }),
+        );
+        let instance = attachments::spawn_instance(
+            &mut world,
+            owner,
+            NewInstance::new(COLLIDER_2D_CLASS_NAME),
+        )
+        .unwrap();
+        world.insert(
+            instance,
+            Collider2DComponent {
+                offset: [4.0, 0.0],
+                ..Default::default()
+            },
+        );
+        for vertex in collider_lines(&world) {
+            assert!((vertex.position.x.abs() - 0.5).abs() < 1e-4, "{vertex:?}");
+            assert!((vertex.position.y - 4.0).abs() < 0.5 + 1e-4, "{vertex:?}");
+        }
     }
 
     #[test]

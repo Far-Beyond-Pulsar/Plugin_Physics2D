@@ -708,6 +708,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_offset_collider_collides_where_it_is_drawn() {
+        let slab = || Collider2DComponent {
+            half_extents: [20.0, 0.5],
+            ..Default::default()
+        };
+        // The box sits 2 below its object, so the object rests 2 higher.
+        let at = drop_onto(
+            slab(),
+            Collider2DComponent {
+                offset: [0.0, -2.0],
+                ..Default::default()
+            },
+            [0.0, 6.0],
+        );
+        assert!((at[1] - 3.0).abs() < 0.1, "{at:?}");
+
+        // The floor itself may be offset: its top is at 4.5.
+        let at = drop_onto(
+            Collider2DComponent {
+                offset: [0.0, 4.0],
+                ..slab()
+            },
+            Collider2DComponent::default(),
+            [0.0, 8.0],
+        );
+        assert!((at[1] - 5.0).abs() < 0.1, "{at:?}");
+
+        // Sideways: an object left of a narrow floor lands on it with its
+        // collider, and falls without the offset.
+        let narrow = || Collider2DComponent::default();
+        let reaching = Collider2DComponent {
+            offset: [3.0, 0.0],
+            ..Default::default()
+        };
+        let at = drop_onto(narrow(), reaching, [-3.0, 3.0]);
+        assert!((at[1] - 1.0).abs() < 0.1, "{at:?}");
+        let at = drop_onto(narrow(), Collider2DComponent::default(), [-3.0, 3.0]);
+        assert!(at[1] < -5.0, "{at:?}");
+    }
+
+    #[test]
     fn the_levels_gravity_moves_its_bodies() {
         let default = fall(serde_json::Value::Null);
         assert!(

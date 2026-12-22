@@ -81,6 +81,11 @@ pub struct Collider2DComponent {
     pub enabled: bool,
     #[property(category = "Shape")]
     pub shape: Shape2D,
+    /// Where the shape sits from the object, in the object's space and turned
+    /// with it (x, y, world units). Like the shape's sizes, the object's scale
+    /// does not change it.
+    #[property(category = "Shape")]
+    pub offset: [f32; 2],
     /// Half width and half height, world units (box).
     #[property(category = "Shape")]
     pub half_extents: [f32; 2],
@@ -113,6 +118,7 @@ impl Default for Collider2DComponent {
         Self {
             enabled: true,
             shape: Shape2D::Box,
+            offset: [0.0; 2],
             half_extents: [0.5, 0.5],
             radius: 0.5,
             half_height: 0.5,
