@@ -19,9 +19,35 @@ const MOTOR_GAIN: f32 = 1.0e4;
 pub(crate) struct Joint {
     owner: Entity,
     cfg: Joint2DComponent,
-    /// The Rapier joint, and the fixed body standing for the world if the
-    /// other end is the world.
-    made: Option<(ImpulseJointHandle, Option<RigidBodyHandle>)>,
+    /// The joint in Rapier, once made.
+    made: Option<Made>,
+}
+
+#[derive(Clone, Copy)]
+struct Made {
+    handle: ImpulseJointHandle,
+    /// The fixed body standing for the world, if the other end is the world.
+    anchor: Option<RigidBodyHandle>,
+    /// The connected object.
+    other: Option<Entity>,
+}
+
+/// A joint that broke in the last step, to be told.
+pub(crate) struct Broken {
+    pub(crate) owner: Entity,
+    /// The joint component.
+    pub(crate) component: Entity,
+    pub(crate) other: Option<Entity>,
+}
+
+/// One direction a joint pushes along, as the solver has it: what a unit
+/// impulse does to the two bodies, and the impulse it gave.
+#[derive(Clone, Copy)]
+struct Row {
+    lin: Vector,
+    ang1: f32,
+    ang2: f32,
+    impulse: f32,
 }
 
 /// Objects by name, for the joints that name one: searched the first time
@@ -81,7 +107,7 @@ impl Session {
         for joint in joints.values_mut() {
             if joint
                 .made
-                .is_some_and(|(handle, _)| self.impulse_joints.get(handle).is_some())
+                .is_some_and(|made| self.impulse_joints.get(made.handle).is_some())
             {
                 continue;
             }
@@ -99,6 +125,8 @@ impl Session {
             let Some(now) = world.get::<Joint2DComponent>(instance) else {
                 continue;
             };
+            joint.cfg.break_force = now.break_force;
+            joint.cfg.break_torque = now.break_torque;
             let motor = |c: &Joint2DComponent| {
                 (
                     c.motor_enabled,
@@ -113,10 +141,10 @@ impl Session {
             joint.cfg.motor_speed = now.motor_speed;
             joint.cfg.motor_max_force = now.motor_max_force;
             // Changing a joint wakes its bodies.
-            if let Some((handle, _)) = joint.made
-                && let Some(made) = self.impulse_joints.get_mut(handle, true)
+            if let Some(made) = joint.made
+                && let Some(rapier) = self.impulse_joints.get_mut(made.handle, true)
             {
-                drive(&mut made.data, &joint.cfg);
+                drive(&mut rapier.data, &joint.cfg);
             }
         }
     }
@@ -128,8 +156,150 @@ impl Session {
         }
     }
 
+    /// Remove every joint that carried more than it can in the last step. It
+    /// stays gone until its component begins play again.
+    pub(crate) fn break_joints(&mut self) {
+        // The impulses left on a joint are those of the last substep.
+        let substep = self.params.dt / self.params.num_solver_iterations.max(1) as f32;
+        let overloaded: Vec<Entity> = self
+            .joints
+            .iter()
+            .filter(|(_, joint)| self.overloaded(joint, substep))
+            .map(|(&instance, _)| instance)
+            .collect();
+        for instance in overloaded {
+            let Some(mut joint) = self.joints.remove(&instance) else {
+                continue;
+            };
+            let other = joint.made.and_then(|made| made.other);
+            self.unmake(&mut joint);
+            self.broken.push(Broken {
+                owner: joint.owner,
+                component: instance,
+                other,
+            });
+        }
+    }
+
+    fn overloaded(&self, joint: &Joint, substep: f32) -> bool {
+        let over = |load: f32, limit: f32| limit > 0.0 && load > limit;
+        let cfg = &joint.cfg;
+        if !(cfg.break_force > 0.0 || cfg.break_torque > 0.0) || substep <= 0.0 {
+            return false;
+        }
+        joint
+            .made
+            .and_then(|made| self.impulse_joints.get(made.handle))
+            .and_then(|joint| self.load(joint, substep))
+            .is_some_and(|(force, torque)| {
+                over(force, cfg.break_force) || over(torque, cfg.break_torque)
+            })
+    }
+
+    /// The force, and the torque about the anchor, `joint` carried over the
+    /// last substep.
+    ///
+    /// Rapier keeps one impulse per solver row, and makes each row after the
+    /// locked ones independent of them (Gram-Schmidt over the mass matrix), so
+    /// the rows are rebuilt the same way before their impulses are added.
+    fn load(&self, joint: &ImpulseJoint, substep: f32) -> Option<(f32, f32)> {
+        let body1 = self.bodies.get(joint.body1())?;
+        let body2 = self.bodies.get(joint.body2())?;
+        let data = &joint.data;
+        let locked = data.locked_axes;
+        let limited = data.limit_axes & !locked;
+        let motored = data.motor_axes & !locked;
+        // A spring or rope has one row, along the line between its anchors.
+        if data.coupled_axes.intersects(JointAxesMask::LIN_AXES) {
+            let mut impulse = 0.0;
+            if motored.contains(JointAxesMask::LIN_X) {
+                impulse += data.motors[0].impulse;
+            }
+            if limited.contains(JointAxesMask::LIN_X) {
+                impulse += data.limits[0].impulse;
+            }
+            return Some((impulse.abs() / substep, 0.0));
+        }
+
+        let frame1 = *body1.position() * data.local_frame1;
+        let frame2 = *body2.position() * data.local_frame2;
+        let (sin, cos) = frame1.rotation.angle().sin_cos();
+        let axes = [Vector::new(cos, sin), Vector::new(-sin, cos)];
+        let r1 = frame2.translation - body1.center_of_mass();
+        let r2 = frame2.translation - body2.center_of_mass();
+        let row = |axis: usize, impulse: f32| match axes.get(axis) {
+            Some(&along) => Row {
+                lin: along,
+                ang1: r1.perp_dot(along),
+                ang2: r2.perp_dot(along),
+                impulse,
+            },
+            None => Row {
+                lin: Vector::new(0.0, 0.0),
+                ang1: 1.0,
+                ang2: 1.0,
+                impulse,
+            },
+        };
+        // Rapier's order: the angle first, then x and y.
+        const AXES: [(usize, JointAxesMask); 3] = [
+            (2, JointAxesMask::ANG_X),
+            (0, JointAxesMask::LIN_X),
+            (1, JointAxesMask::LIN_Y),
+        ];
+        let mut rows = Vec::with_capacity(6);
+        for (axis, mask) in AXES {
+            if locked.contains(mask) {
+                rows.push(row(axis, joint.impulses[axis]));
+            }
+        }
+        let locks = rows.len();
+        for (axis, mask) in AXES {
+            if limited.contains(mask) {
+                rows.push(row(axis, data.limits[axis].impulse));
+            }
+        }
+        let (mass1, mass2) = (body1.mass_properties(), body2.mass_properties());
+        let inv_mass = mass1.effective_inv_mass + mass2.effective_inv_mass;
+        let (inertia1, inertia2) = (
+            mass1.effective_world_inv_inertia,
+            mass2.effective_world_inv_inertia,
+        );
+        let dot = |a: Row, b: Row| {
+            a.lin.dot(inv_mass * b.lin) + inertia1 * a.ang1 * b.ang1 + inertia2 * a.ang2 * b.ang2
+        };
+        for j in 0..locks {
+            let base = rows[j];
+            let length = dot(base, base);
+            if length == 0.0 {
+                continue;
+            }
+            for other in &mut rows[j + 1..] {
+                let share = dot(*other, base) / length;
+                other.lin -= base.lin * share;
+                other.ang1 -= base.ang1 * share;
+                other.ang2 -= base.ang2 * share;
+            }
+        }
+        // Motor rows are solved as they are.
+        for (axis, mask) in AXES {
+            if motored.contains(mask) {
+                rows.push(row(axis, data.motors[axis].impulse));
+            }
+        }
+        let mut force = Vector::new(0.0, 0.0);
+        let mut turn = 0.0;
+        for row in rows {
+            force += row.lin * row.impulse;
+            turn += row.ang1 * row.impulse;
+        }
+        // What is left of the turning once the force at the anchor is taken out.
+        let torque = turn - r1.perp_dot(force);
+        Some((force.length() / substep, torque.abs() / substep))
+    }
+
     fn unmake(&mut self, joint: &mut Joint) {
-        let Some((handle, anchor)) = joint.made.take() else {
+        let Some(Made { handle, anchor, .. }) = joint.made.take() else {
             return;
         };
         self.impulse_joints.remove(handle, true);
@@ -150,6 +320,7 @@ impl Session {
         let Some(&body1) = self.owners.get(&joint.owner) else {
             return;
         };
+        let mut connected = None;
         let other = if cfg.connected_object.is_empty() {
             None
         } else {
@@ -157,9 +328,12 @@ impl Session {
             let found = self
                 .names
                 .find(world, &cfg.connected_object)
-                .and_then(|entity| self.owners.get(&entity).copied());
+                .and_then(|entity| Some((entity, self.owners.get(&entity).copied()?)));
             match found {
-                Some(body2) if body2 != body1 => Some(body2),
+                Some((entity, body2)) if body2 != body1 => {
+                    connected = Some(entity);
+                    Some(body2)
+                }
                 _ => return,
             }
         };
@@ -201,7 +375,11 @@ impl Session {
             data(cfg, anchor1, anchor2, pose1.rotation.angle() - angle2),
             true,
         );
-        joint.made = Some((handle, world_body));
+        joint.made = Some(Made {
+            handle,
+            anchor: world_body,
+            other: connected,
+        });
     }
 }
 
@@ -308,6 +486,7 @@ mod tests {
     use super::*;
     use crate::sim::tests::{attach, object};
     use pulsar_events::EventHub;
+    use pulsar_events::gamma::DynValue;
     use pulsar_world_registry::pulsar_scene_model::{Transform, attachments};
     use pulsar_world_registry::{ComponentRuntimeState, tick_live_components};
 
@@ -445,6 +624,97 @@ mod tests {
         let held = level.at(slider);
         level.run(30);
         assert!((level.at(slider)[0] - held[0]).abs() < 0.01, "stopped");
+    }
+
+    /// A welded unit box (mass 1, weight 9.81) with these limits.
+    fn weld(to: &str, anchor: [f32; 2], force: f32, torque: f32) -> Joint2DComponent {
+        Joint2DComponent {
+            kind: Joint2DKind::Weld,
+            connected_object: to.to_string(),
+            anchor,
+            break_force: force,
+            break_torque: torque,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_joint_breaks_over_its_force_and_says_so_once() {
+        let mut level = Level::new();
+        let _ = crate::events::register_all(&level.hub);
+        let weak = level.crate_(0.0, 0.0, false, Some(weld("", [0.0; 2], 5.0, 0.0)));
+        let strong = level.crate_(10.0, 0.0, false, Some(weld("", [0.0; 2], 30.0, 0.0)));
+        // Boxes already at the end of ropes from (x, 0).
+        let mut hung = |x: f32, force: f32| {
+            let rope = Joint2DComponent {
+                kind: Joint2DKind::Rope,
+                auto_connected_anchor: false,
+                connected_anchor: [x, 0.0],
+                length: 3.0,
+                break_force: force,
+                ..Default::default()
+            };
+            level.crate_(f64::from(x), -3.0, false, Some(rope))
+        };
+        let (snapped, holds) = (hung(20.0, 5.0), hung(30.0, 50.0));
+        let (hub, name) = (level.hub.clone(), crate::events::joint_broken_name());
+        let (heard, _a) = crate::sim::tests::listen_named(&hub, &name, weak);
+        let (quiet, _b) = crate::sim::tests::listen_named(&hub, &name, strong);
+        level.run(90);
+        assert!(level.at(weak)[1] < -5.0, "{:?}", level.at(weak));
+        assert!(level.at(strong)[1].abs() < 0.05, "{:?}", level.at(strong));
+        assert!(level.at(snapped)[1] < -6.0, "{:?}", level.at(snapped));
+        assert!(
+            (level.at(holds)[1] + 3.0).abs() < 0.15,
+            "{:?}",
+            level.at(holds)
+        );
+        // Once, with no connected object: the world.
+        assert_eq!(*heard.lock().unwrap(), vec![DynValue::U64(0)]);
+        assert!(quiet.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_joint_breaks_over_its_torque_about_the_anchor() {
+        let mut level = Level::new();
+        // Held 2 to the left of the body: its weight turns the joint with 19.6.
+        let weak = level.crate_(0.0, 0.0, false, Some(weld("", [-2.0, 0.0], 0.0, 10.0)));
+        let strong = level.crate_(10.0, 0.0, false, Some(weld("", [-2.0, 0.0], 30.0, 40.0)));
+        level.run(60);
+        assert!(level.at(weak)[1] < -2.0, "{:?}", level.at(weak));
+        assert!(level.at(strong)[1].abs() < 0.1, "{:?}", level.at(strong));
+    }
+
+    #[test]
+    fn a_chain_of_bodies_breaks_at_the_joint_that_is_over() {
+        // post - near - far, welded in a row: the near joint carries 19.6 and
+        // the far box's 14.7 of torque, the far joint 9.81 and none.
+        for (near_torque, near_breaks) in [(25.0, false), (10.0, true)] {
+            let mut level = Level::new();
+            let _ = crate::events::register_all(&level.hub);
+            let post = level.crate_(0.0, 0.0, true, None);
+            level.world.insert(post, Name("post".to_string()));
+            let near = level.crate_(
+                1.5,
+                0.0,
+                false,
+                Some(weld("post", [0.0; 2], 30.0, near_torque)),
+            );
+            level.world.insert(near, Name("near".to_string()));
+            let far = level.crate_(3.0, 0.0, false, Some(weld("near", [0.0; 2], 18.0, 5.0)));
+            let (hub, name) = (level.hub.clone(), crate::events::joint_broken_name());
+            let (near_heard, _a) = crate::sim::tests::listen_named(&hub, &name, near);
+            let (far_heard, _b) = crate::sim::tests::listen_named(&hub, &name, far);
+            level.run(60);
+            let expected = if near_breaks {
+                vec![DynValue::U64(post.bits())]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(*near_heard.lock().unwrap(), expected);
+            assert!(far_heard.lock().unwrap().is_empty(), "the far joint holds");
+            assert_eq!(level.at(near)[1] < -1.0, near_breaks);
+        }
     }
 
     #[test]

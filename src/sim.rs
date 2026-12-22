@@ -18,7 +18,7 @@ use rapier2d::prelude::*;
 use crate::character;
 use crate::components::*;
 use crate::events::{self, Collector, EventIds, Touch};
-use crate::joints::{Joint, Names};
+use crate::joints::{Broken, Joint, Names};
 use crate::layers::Layers;
 use crate::shapes;
 
@@ -37,7 +37,7 @@ pub(crate) const STEP: System = System::new("pulsar.physics2d.step", run).after(
 /// One session's Rapier world.
 pub(crate) struct Session {
     pub(crate) pipeline: PhysicsPipeline,
-    params: IntegrationParameters,
+    pub(crate) params: IntegrationParameters,
     pub(crate) islands: IslandManager,
     broad_phase: DefaultBroadPhase,
     pub(crate) narrow_phase: NarrowPhase,
@@ -50,6 +50,8 @@ pub(crate) struct Session {
     pub(crate) owners: HashMap<Entity, RigidBodyHandle>,
     /// The joints playing components ask for, by component instance.
     pub(crate) joints: HashMap<Entity, Joint>,
+    /// Joints that broke and have not been told of yet.
+    pub(crate) broken: Vec<Broken>,
     /// Bodies came or went since the joints were last connected.
     bodies_changed: bool,
     /// The object names joints look up.
@@ -89,6 +91,7 @@ impl Default for Session {
             ccd: CCDSolver::new(),
             owners: HashMap::new(),
             joints: HashMap::new(),
+            broken: Vec::new(),
             bodies_changed: false,
             names: Names::default(),
             tags: HashMap::new(),
@@ -119,7 +122,8 @@ impl Session {
         );
     }
 
-    /// Publish what started and stopped touching in the last step.
+    /// Publish what started and stopped touching, and what broke, in the last
+    /// step.
     fn report(&mut self, hub: &EventHub) {
         if self.events.as_ref().is_none_or(|(on, _)| !on.ptr_eq(hub)) {
             self.events = Some((hub.clone(), events::register_all(hub)));
@@ -141,6 +145,11 @@ impl Session {
                 let touch = Touch::of(a.sensor || b.sensor, event.started());
                 events::publish(hub, ids, touch, a.owner, a.component, b.owner);
                 events::publish(hub, ids, touch, b.owner, b.component, a.owner);
+            }
+        }
+        if let Some((_, ids)) = &self.events {
+            for joint in self.broken.drain(..) {
+                events::publish_broken(hub, ids, joint.owner, joint.component, joint.other);
             }
         }
         for collider in self.gone.drain(..) {
@@ -337,6 +346,7 @@ fn run(ctx: &mut SystemContext<'_>) {
     character::drive(session, &drivers);
     follow_transforms(world, session);
     session.step(gravity, seconds);
+    session.break_joints();
     character::settle(world, session, &drivers);
     for (&owner, &handle) in &session.owners {
         let Some(body) = session.bodies.get(handle) else {
@@ -516,8 +526,17 @@ pub(crate) mod tests {
         touch: Touch,
         entity: Entity,
     ) -> (std::sync::Arc<std::sync::Mutex<Vec<DynValue>>>, impl Sized) {
+        listen_named(hub, &touch.qualified_name(), entity)
+    }
+
+    /// Everything `entity` hears of the event `name`: the `other` of each.
+    pub(crate) fn listen_named(
+        hub: &EventHub,
+        name: &str,
+        entity: Entity,
+    ) -> (std::sync::Arc<std::sync::Mutex<Vec<DynValue>>>, impl Sized) {
         let id = hub
-            .descriptor_by_name(&touch.qualified_name())
+            .descriptor_by_name(name)
             .expect("registered in the physics2d namespace")
             .id;
         let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

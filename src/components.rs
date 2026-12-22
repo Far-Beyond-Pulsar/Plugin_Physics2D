@@ -232,6 +232,7 @@ pub enum Joint2DKind {
 #[category("Limits", category_color = "#A78BFA")]
 #[category("Motor", category_color = "#FF6B6B", default_collapsed = true)]
 #[category("Spring", category_color = "#4ECDC4", default_collapsed = true)]
+#[category("Breaking", category_color = "#E76F51", default_collapsed = true)]
 #[serde(default)]
 pub struct Joint2DComponent {
     #[property(category = "Joint")]
@@ -274,6 +275,13 @@ pub struct Joint2DComponent {
     /// The most torque (pin) or force (slider) the motor may use.
     #[property(min = 0.0, max = 1000000.0, step = 1.0, category = "Motor")]
     pub motor_max_force: f32,
+    /// The force at which the joint breaks, for good while it plays. Zero:
+    /// never. A body of mass 1 at rest weighs 9.81.
+    #[property(min = 0.0, max = 1000000.0, step = 1.0, category = "Breaking")]
+    pub break_force: f32,
+    /// The torque about the anchor at which the joint breaks. Zero: never.
+    #[property(min = 0.0, max = 1000000.0, step = 1.0, category = "Breaking")]
+    pub break_torque: f32,
     /// A spring's rest length, or a rope's longest.
     #[property(min = 0.0, max = 100000.0, step = 0.01, category = "Spring")]
     pub length: f32,
@@ -300,6 +308,8 @@ impl Default for Joint2DComponent {
             motor_enabled: false,
             motor_speed: 0.0,
             motor_max_force: 1000.0,
+            break_force: 0.0,
+            break_torque: 0.0,
             length: 1.0,
             stiffness: 100.0,
             damping: 5.0,
