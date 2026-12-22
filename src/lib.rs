@@ -9,6 +9,7 @@ mod character;
 mod components;
 #[cfg(feature = "editor")]
 mod editor;
+mod events;
 mod outline;
 mod sim;
 

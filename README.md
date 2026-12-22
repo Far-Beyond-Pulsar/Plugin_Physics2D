@@ -17,7 +17,8 @@ at `plugins/vendor/physics2d`; it builds only inside a Pulsar-Native checkout.
 - **Requires**: nothing. A project enables or disables it in its `Pulsar.toml` (`[plugins]`).
 - The editor gets four Create menu entries (static collider, physics box, trigger area, character), the colliders drawn as outlines in the viewport, and World Settings fields for gravity (`gravity2d_x`, `gravity2d_y`).
 - Kinematic bodies follow the object's transform (moving platforms, doors).
-- Not yet built: joints, collision events. See `.agents/2D_PLAN.md` in Pulsar-Native.
+- Blueprint events on `Collider2DComponent`: `collision_enter`/`exit` and, when either side is a sensor, `trigger_enter`/`exit` (namespace `physics2d`).
+- Not yet built: joints. See `.agents/2D_PLAN.md` in Pulsar-Native.
 
 ## Building and testing
 

@@ -24,6 +24,7 @@ pulsar_scenedb = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_events = { workspace = true }
 helio = { workspace = true }
+inventory = { workspace = true }
 profiling = { workspace = true }
 rapier2d = { workspace = true }
 tracing = { workspace = true }

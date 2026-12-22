@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use engine_backend::scene::class_spec::{ActorCx, SessionScope, WorldActor};
+use pulsar_events::EventHub;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::instances::resolve_instance;
 use pulsar_world_registry::pulsar_scene_model::Transform;
@@ -16,6 +17,7 @@ use rapier2d::prelude::*;
 
 use crate::character;
 use crate::components::*;
+use crate::events::{self, Collector, EventIds, Touch};
 
 /// The gravity of a level that sets none, metres per second squared.
 pub(crate) const GRAVITY: [f32; 2] = [0.0, -9.81];
@@ -43,6 +45,22 @@ pub(crate) struct Session {
     ccd: CCDSolver,
     /// The body of each simulated object.
     pub(crate) owners: HashMap<Entity, RigidBodyHandle>,
+    /// Whose each collider is, for events.
+    tags: HashMap<ColliderHandle, Tag>,
+    /// Colliders removed since the last step, whose tags the step's "stopped
+    /// touching" events still need.
+    gone: Vec<ColliderHandle>,
+    collector: Collector,
+    /// The hub the events are registered on, and their ids there.
+    events: Option<(EventHub, EventIds)>,
+}
+
+/// Whose a collider is.
+#[derive(Clone, Copy)]
+struct Tag {
+    owner: Entity,
+    component: Entity,
+    sensor: bool,
 }
 
 impl Default for Session {
@@ -59,6 +77,10 @@ impl Default for Session {
             multibody_joints: MultibodyJointSet::new(),
             ccd: CCDSolver::new(),
             owners: HashMap::new(),
+            tags: HashMap::new(),
+            gone: Vec::new(),
+            collector: Collector::default(),
+            events: None,
         }
     }
 }
@@ -78,12 +100,44 @@ impl Session {
             &mut self.multibody_joints,
             &mut self.ccd,
             &(),
-            &(),
+            &self.collector,
         );
+    }
+
+    /// Publish what started and stopped touching in the last step.
+    fn report(&mut self, hub: &EventHub) {
+        if self.events.as_ref().is_none_or(|(on, _)| !on.ptr_eq(hub)) {
+            self.events = Some((hub.clone(), events::register_all(hub)));
+        }
+        let happened = self
+            .collector
+            .0
+            .lock()
+            .map(|mut events| std::mem::take(&mut *events))
+            .unwrap_or_default();
+        if let Some((_, ids)) = &self.events {
+            for event in happened {
+                let (Some(&a), Some(&b)) = (
+                    self.tags.get(&event.collider1()),
+                    self.tags.get(&event.collider2()),
+                ) else {
+                    continue;
+                };
+                let touch = Touch::of(a.sensor || b.sensor, event.started());
+                events::publish(hub, ids, touch, a.owner, a.component, b.owner);
+                events::publish(hub, ids, touch, b.owner, b.component, a.owner);
+            }
+        }
+        for collider in self.gone.drain(..) {
+            self.tags.remove(&collider);
+        }
     }
 
     fn remove(&mut self, owner: Entity) {
         if let Some(handle) = self.owners.remove(&owner) {
+            if let Some(body) = self.bodies.get(handle) {
+                self.gone.extend_from_slice(body.colliders());
+            }
             self.bodies.remove(
                 handle,
                 &mut self.islands,
@@ -116,8 +170,8 @@ fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
         .and_then(|e| world.get::<RigidBody2DComponent>(e).cloned())
         .filter(|b| b.enabled);
     let collider_component = resolve_instance(world, owner, COLLIDER_2D_CLASS_NAME, 0)
-        .and_then(|e| world.get::<Collider2DComponent>(e).cloned())
-        .filter(|c| c.enabled);
+        .and_then(|e| Some((e, world.get::<Collider2DComponent>(e).cloned()?)))
+        .filter(|(_, c)| c.enabled);
     if body_component.is_none() && collider_component.is_none() {
         return;
     }
@@ -144,7 +198,7 @@ fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
     let handle = session
         .bodies
         .insert(builder.translation(translation).rotation(angle).build());
-    if let Some(c) = &collider_component {
+    if let Some((instance, c)) = &collider_component {
         let shape = match c.shape {
             Shape2D::Box => {
                 ColliderBuilder::cuboid(c.half_extents[0].max(1e-3), c.half_extents[1].max(1e-3))
@@ -156,10 +210,27 @@ fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
             .restitution(c.restitution)
             .density(c.density)
             .sensor(c.sensor)
+            .active_events(ActiveEvents::COLLISION_EVENTS)
+            // By default Rapier skips pairs with no dynamic body: a trigger
+            // must see a kinematic platform or character. Two static
+            // colliders are still not tested.
+            .active_collision_types(
+                ActiveCollisionTypes::default()
+                    | ActiveCollisionTypes::KINEMATIC_FIXED
+                    | ActiveCollisionTypes::KINEMATIC_KINEMATIC,
+            )
             .build();
-        session
+        let collider = session
             .colliders
             .insert_with_parent(collider, handle, &mut session.bodies);
+        session.tags.insert(
+            collider,
+            Tag {
+                owner,
+                component: *instance,
+                sensor: c.sensor,
+            },
+        );
     }
     session.owners.insert(owner, handle);
 }
@@ -250,12 +321,15 @@ fn run(ctx: &mut SystemContext<'_>) {
             t.rotation[2] = body.rotation().angle().to_degrees();
         }
     }
+    // After the write-back, so a handler sees where things are.
+    session.report(ctx.events);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use pulsar_events::EventHub;
+    use pulsar_events::gamma::{Channel, DynValue, SubscribeOptions};
     use pulsar_scenedb::Component;
     use pulsar_world_registry::pulsar_scene_model::TransformValue;
     use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
@@ -402,6 +476,89 @@ mod tests {
         assert_eq!(at(&world, platform)[1], 2.0, "the script's value is kept");
         let top = at(&world, crate_)[1];
         assert!((top - 3.0).abs() < 0.15, "the crate rides it: {top}");
+    }
+
+    /// Everything `entity` hears of `touch`: the `other` of each event.
+    fn listen(
+        hub: &EventHub,
+        touch: Touch,
+        entity: Entity,
+    ) -> (std::sync::Arc<std::sync::Mutex<Vec<DynValue>>>, impl Sized) {
+        let id = hub
+            .descriptor_by_name(&touch.qualified_name())
+            .expect("registered in the physics2d namespace")
+            .id;
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&heard);
+        let subscription = hub.bus().subscribe_dyn(
+            id,
+            SubscribeOptions::channel(Channel::Entity(entity.bits())),
+            move |event| log.lock().unwrap().push(event.fields[2].clone()),
+        );
+        (heard, subscription)
+    }
+
+    #[test]
+    fn landing_is_a_collision_and_passing_through_a_sensor_a_trigger() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let _ = events::register_all(&hub);
+        let ground = object(&mut world, 0.0, 0.0);
+        attach(
+            &mut world,
+            ground,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent {
+                half_extents: [20.0, 0.5],
+                ..Default::default()
+            },
+        );
+        let zone = object(&mut world, 0.0, 3.0);
+        attach(
+            &mut world,
+            zone,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent {
+                half_extents: [2.0, 0.5],
+                sensor: true,
+                ..Default::default()
+            },
+        );
+        let crate_ = object(&mut world, 0.0, 6.0);
+        attach(
+            &mut world,
+            crate_,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent::default(),
+        );
+        attach(
+            &mut world,
+            crate_,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent::default(),
+        );
+        let (entered, _a) = listen(&hub, Touch::TriggerEnter, zone);
+        let (left, _b) = listen(&hub, Touch::TriggerExit, zone);
+        let (seen, _c) = listen(&hub, Touch::TriggerEnter, crate_);
+        let (landed, _d) = listen(&hub, Touch::CollisionEnter, crate_);
+        let (lifted, _e) = listen(&hub, Touch::CollisionExit, ground);
+        for _ in 0..180 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        let other = |e: Entity| vec![DynValue::U64(e.bits())];
+        assert_eq!(*entered.lock().unwrap(), other(crate_));
+        assert_eq!(*left.lock().unwrap(), other(crate_));
+        assert_eq!(*seen.lock().unwrap(), other(zone), "both sides hear it");
+        assert_eq!(*landed.lock().unwrap(), other(ground));
+        assert!(lifted.lock().unwrap().is_empty());
+        // Taking the crate away ends the contact.
+        for instance in attachments::instances(&world, crate_) {
+            attachments::detach(&mut world, instance);
+        }
+        for _ in 0..2 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        assert_eq!(*lifted.lock().unwrap(), other(crate_));
     }
 
     #[test]
