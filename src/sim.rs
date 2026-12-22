@@ -374,8 +374,8 @@ fn run(ctx: &mut SystemContext<'_>) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use pulsar_events::EventHub;
     use pulsar_events::gamma::{Channel, DynValue, SubscribeOptions};
+    use pulsar_events::{EventHub, FlushPoint};
     use pulsar_scenedb::Component;
     use pulsar_world_registry::pulsar_scene_model::TransformValue;
     use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
@@ -602,6 +602,7 @@ pub(crate) mod tests {
         let (lifted, _e) = listen(&hub, Touch::CollisionExit, ground);
         for _ in 0..180 {
             tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+            hub.flush(FlushPoint::AfterSystems);
         }
         let other = |e: Entity| vec![DynValue::U64(e.bits())];
         assert_eq!(*entered.lock().unwrap(), other(crate_));
@@ -615,6 +616,7 @@ pub(crate) mod tests {
         }
         for _ in 0..2 {
             tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+            hub.flush(FlushPoint::AfterSystems);
         }
         assert_eq!(*lifted.lock().unwrap(), other(crate_));
     }
