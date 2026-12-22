@@ -18,7 +18,7 @@ use rapier2d::prelude::*;
 use crate::character;
 use crate::components::*;
 use crate::events::{self, Collector, EventIds, Touch};
-use crate::joints::Joint;
+use crate::joints::{Joint, Names};
 use crate::layers::Layers;
 use crate::shapes;
 
@@ -52,6 +52,8 @@ pub(crate) struct Session {
     pub(crate) joints: HashMap<Entity, Joint>,
     /// Bodies came or went since the joints were last connected.
     bodies_changed: bool,
+    /// The object names joints look up.
+    pub(crate) names: Names,
     /// Whose each collider is, for events.
     tags: HashMap<ColliderHandle, Tag>,
     /// Colliders removed since the last step, whose tags the step's "stopped
@@ -88,6 +90,7 @@ impl Default for Session {
             owners: HashMap::new(),
             joints: HashMap::new(),
             bodies_changed: false,
+            names: Names::default(),
             tags: HashMap::new(),
             gone: Vec::new(),
             collector: Collector::default(),
@@ -325,7 +328,8 @@ fn run(ctx: &mut SystemContext<'_>) {
     if seconds <= 0.0 {
         return;
     }
-    if std::mem::take(&mut session.bodies_changed) {
+    let renamed = session.names.changed(world);
+    if std::mem::take(&mut session.bodies_changed) || renamed {
         session.connect_joints(world);
     }
     let drivers = character::collect(world);

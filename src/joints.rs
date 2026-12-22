@@ -1,8 +1,10 @@
 //! Joints between a body and another's, or the world: each is kept while its
 //! component plays and made in Rapier as soon as both bodies exist.
 
+use std::collections::HashMap;
+
 use engine_backend::scene::class_spec::{ActorCx, WorldActor};
-use pulsar_scenedb::{Entity, World};
+use pulsar_scenedb::{ChangeCursor, ChangeRead, ComponentChange, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::Name;
 use rapier2d::prelude::*;
 
@@ -18,10 +20,59 @@ pub(crate) struct Joint {
     made: Option<(ImpulseJointHandle, Option<RigidBodyHandle>)>,
 }
 
+/// Objects by name, for the joints that name one: searched the first time
+/// one asks, and again only after names change.
+#[derive(Default)]
+pub(crate) struct Names {
+    cursor: Option<ChangeCursor>,
+    by_name: Option<HashMap<String, Entity>>,
+    scratch: Vec<ComponentChange>,
+    /// How often the world was searched.
+    #[cfg(test)]
+    pub(crate) searches: u32,
+}
+
+impl Names {
+    /// Whether a name was added, changed or removed since the last look.
+    pub(crate) fn changed(&mut self, world: &World) -> bool {
+        let Some(cursor) = &mut self.cursor else {
+            return false;
+        };
+        self.scratch.clear();
+        let overflowed = world.read_changes(cursor, &mut self.scratch) == ChangeRead::Overflowed;
+        let changed = overflowed || !self.scratch.is_empty();
+        if changed {
+            self.by_name = None;
+        }
+        changed
+    }
+
+    /// The first object called `name`.
+    fn find(&mut self, world: &World, name: &str) -> Option<Entity> {
+        if self.cursor.is_none() {
+            self.cursor = Some(world.open_change_cursor::<Name>());
+        }
+        if self.by_name.is_none() {
+            #[cfg(test)]
+            {
+                self.searches += 1;
+            }
+            let mut by_name = HashMap::new();
+            for (entity, name) in world.query::<&Name>() {
+                by_name.entry(name.0.clone()).or_insert(entity);
+            }
+            self.by_name = Some(by_name);
+        }
+        self.by_name.as_ref()?.get(name).copied()
+    }
+}
+
 impl Session {
     /// Make every wanted joint whose bodies exist and that is not already
-    /// made. Called when bodies or joints come or go.
+    /// made. Called when bodies or joints come or go, or names change.
     pub(crate) fn connect_joints(&mut self, world: &World) {
+        // Never look a name up in a stale list.
+        self.names.changed(world);
         let mut joints = std::mem::take(&mut self.joints);
         for joint in joints.values_mut() {
             if joint
@@ -70,10 +121,10 @@ impl Session {
             None
         } else {
             // A name nothing has yet, or an object with no body yet, waits.
-            let found = world
-                .query::<&Name>()
-                .find(|(_, name)| name.0 == cfg.connected_object)
-                .and_then(|(entity, _)| self.owners.get(&entity).copied());
+            let found = self
+                .names
+                .find(world, &cfg.connected_object)
+                .and_then(|entity| self.owners.get(&entity).copied());
             match found {
                 Some(body2) if body2 != body1 => Some(body2),
                 _ => return,
@@ -317,6 +368,46 @@ mod tests {
         }
         level.run(60);
         assert!(level.at(held)[1] < 2.0, "it falls once unwelded");
+    }
+
+    #[test]
+    fn names_are_searched_once_until_one_changes() {
+        let mut level = Level::new();
+        let weld = |name: &str| Joint2DComponent {
+            kind: Joint2DKind::Weld,
+            connected_object: name.to_string(),
+            ..Default::default()
+        };
+        let held = level.crate_(3.0, 5.0, false, Some(weld("post")));
+        level.crate_(9.0, 5.0, false, Some(weld("missing")));
+        let post = level.crate_(0.0, 5.0, true, None);
+        level.world.insert(post, Name("elsewhere".to_string()));
+        level.run(2);
+        let searches = |level: &mut Level| {
+            level
+                .state
+                .scope_mut()
+                .resource_mut::<Session>()
+                .unwrap()
+                .names
+                .searches
+        };
+        assert_eq!(searches(&mut level), 1);
+        // Bodies come and go: the names are not searched again.
+        for x in 0..3 {
+            let extra = level.crate_(20.0 + f64::from(x), 0.0, true, None);
+            level.run(2);
+            for instance in attachments::instances(&level.world, extra) {
+                attachments::detach(&mut level.world, instance);
+            }
+            level.run(2);
+        }
+        assert_eq!(searches(&mut level), 1);
+        // A rename is found without any body changing.
+        level.world.insert(post, Name("post".to_string()));
+        level.run(90);
+        assert_eq!(searches(&mut level), 2);
+        assert!(level.at(held)[1] > 3.0, "welded: {:?}", level.at(held));
     }
 
     #[test]
