@@ -332,6 +332,7 @@ fn run(ctx: &mut SystemContext<'_>) {
     if std::mem::take(&mut session.bodies_changed) || renamed {
         session.connect_joints(world);
     }
+    session.follow_joint_settings(world);
     let drivers = character::collect(world);
     character::drive(session, &drivers);
     follow_transforms(world, session);

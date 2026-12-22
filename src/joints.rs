@@ -11,6 +11,10 @@ use rapier2d::prelude::*;
 use crate::components::*;
 use crate::sim::Session;
 
+/// How closely a motor holds its speed (up to its force): high enough that it
+/// does so within a step.
+const MOTOR_GAIN: f32 = 1.0e4;
+
 /// A joint a playing component asks for.
 pub(crate) struct Joint {
     owner: Entity,
@@ -86,6 +90,35 @@ impl Session {
             self.make(world, joint);
         }
         self.joints = joints;
+    }
+
+    /// Take the settings that may change during play (a Blueprint drives a
+    /// motor) from the components.
+    pub(crate) fn follow_joint_settings(&mut self, world: &World) {
+        for (&instance, joint) in &mut self.joints {
+            let Some(now) = world.get::<Joint2DComponent>(instance) else {
+                continue;
+            };
+            let motor = |c: &Joint2DComponent| {
+                (
+                    c.motor_enabled,
+                    c.motor_speed.to_bits(),
+                    c.motor_max_force.to_bits(),
+                )
+            };
+            if motor(now) == motor(&joint.cfg) {
+                continue;
+            }
+            joint.cfg.motor_enabled = now.motor_enabled;
+            joint.cfg.motor_speed = now.motor_speed;
+            joint.cfg.motor_max_force = now.motor_max_force;
+            // Changing a joint wakes its bodies.
+            if let Some((handle, _)) = joint.made
+                && let Some(made) = self.impulse_joints.get_mut(handle, true)
+            {
+                drive(&mut made.data, &joint.cfg);
+            }
+        }
     }
 
     /// Forget the joint of the component instance `instance`.
@@ -211,7 +244,25 @@ fn data(cfg: &Joint2DComponent, anchor1: Vector, anchor2: Vector, turned: f32) -
     data.set_local_frame1(Pose::new(anchor1, axis_angle));
     data.set_local_frame2(Pose::new(anchor2, axis_angle + turned));
     data.set_contacts_enabled(cfg.collide_connected);
+    drive(&mut data, cfg);
     data
+}
+
+/// Set or clear the motor of `data` as `cfg` asks. Only pins and sliders have
+/// one.
+fn drive(data: &mut GenericJoint, cfg: &Joint2DComponent) {
+    let (axis, speed) = match cfg.kind {
+        Joint2DKind::Pin => (JointAxis::AngX, cfg.motor_speed.to_radians()),
+        Joint2DKind::Slider => (JointAxis::LinX, cfg.motor_speed),
+        Joint2DKind::Weld | Joint2DKind::Spring | Joint2DKind::Rope => return,
+    };
+    if !cfg.motor_enabled {
+        data.motor_axes.remove(axis.into());
+        return;
+    }
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    data.set_motor_velocity(axis, finite(speed), MOTOR_GAIN);
+    data.set_motor_max_force(axis, finite(cfg.motor_max_force).max(0.0));
 }
 
 impl WorldActor for Joint2DComponent {
@@ -259,6 +310,15 @@ mod tests {
     use pulsar_events::EventHub;
     use pulsar_world_registry::pulsar_scene_model::{Transform, attachments};
     use pulsar_world_registry::{ComponentRuntimeState, tick_live_components};
+
+    /// Change the joint component of `owner`, as a script would.
+    fn set_joint(world: &mut World, owner: Entity, change: impl FnOnce(&mut Joint2DComponent)) {
+        let instance = attachments::instances(world, owner)
+            .into_iter()
+            .find(|i| world.get::<Joint2DComponent>(*i).is_some())
+            .unwrap();
+        change(&mut world.get_mut::<Joint2DComponent>(instance).unwrap());
+    }
 
     struct Level {
         world: World,
@@ -337,6 +397,54 @@ mod tests {
         assert!(at[1] < -0.5, "it swung down: {at:?}");
         let radius = at[0].hypot(at[1]);
         assert!((radius - 2.0).abs() < 0.05, "about the pin: {radius}");
+    }
+
+    #[test]
+    fn a_pin_motor_turns_at_its_speed_and_follows_changes() {
+        let mut level = Level::new();
+        let wheel = |max_force: f32| Joint2DComponent {
+            motor_enabled: true,
+            motor_speed: 90.0,
+            motor_max_force: max_force,
+            ..Default::default()
+        };
+        let turning = level.crate_(0.0, 0.0, false, Some(wheel(1000.0)));
+        let stalled = level.crate_(10.0, 0.0, false, Some(wheel(0.0)));
+        let roll = |level: &Level, e| level.world.get::<Transform>(e).unwrap().load().rotation[2];
+        level.run(60);
+        let turned = roll(&level, turning);
+        assert!((turned + 90.0).abs() < 5.0, "clockwise: {turned}");
+        assert!(roll(&level, stalled).abs() < 1.0, "no force, no turn");
+
+        // What a Blueprint writes during play is followed.
+        set_joint(&mut level.world, turning, |c| c.motor_speed = -90.0);
+        level.run(60);
+        let back = roll(&level, turning);
+        assert!(back.abs() < 5.0, "back where it began: {back}");
+    }
+
+    #[test]
+    fn a_slider_motor_moves_along_its_axis() {
+        let mut level = Level::new();
+        let slider = level.crate_(
+            0.0,
+            0.0,
+            false,
+            Some(Joint2DComponent {
+                kind: Joint2DKind::Slider,
+                motor_enabled: true,
+                motor_speed: -2.0,
+                ..Default::default()
+            }),
+        );
+        level.run(60);
+        let at = level.at(slider);
+        assert!((at[0] - 2.0).abs() < 0.1 && at[1].abs() < 0.05, "{at:?}");
+        set_joint(&mut level.world, slider, |c| c.motor_speed = 0.0);
+        level.run(30);
+        let held = level.at(slider);
+        level.run(30);
+        assert!((level.at(slider)[0] - held[0]).abs() < 0.01, "stopped");
     }
 
     #[test]

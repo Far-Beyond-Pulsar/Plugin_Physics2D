@@ -230,6 +230,7 @@ pub enum Joint2DKind {
 #[engine_class(category = "Physics 2D", clone, debug, serialize, deserialize)]
 #[category("Joint", category_color = "#F4C542")]
 #[category("Limits", category_color = "#A78BFA")]
+#[category("Motor", category_color = "#FF6B6B", default_collapsed = true)]
 #[category("Spring", category_color = "#4ECDC4", default_collapsed = true)]
 #[serde(default)]
 pub struct Joint2DComponent {
@@ -262,6 +263,17 @@ pub struct Joint2DComponent {
     pub limit_min: f32,
     #[property(min = -100000.0, max = 100000.0, step = 0.1, category = "Limits")]
     pub limit_max: f32,
+    /// Drive a pin or a slider at `motor_speed`. Other kinds have no motor.
+    #[property(category = "Motor")]
+    pub motor_enabled: bool,
+    /// Degrees per second (pin) or units per second (slider), measured as the
+    /// limits are: the other end relative to this object. A positive speed
+    /// turns this object clockwise, or slides it against `axis`.
+    #[property(min = -100000.0, max = 100000.0, step = 0.1, category = "Motor")]
+    pub motor_speed: f32,
+    /// The most torque (pin) or force (slider) the motor may use.
+    #[property(min = 0.0, max = 1000000.0, step = 1.0, category = "Motor")]
+    pub motor_max_force: f32,
     /// A spring's rest length, or a rope's longest.
     #[property(min = 0.0, max = 100000.0, step = 0.01, category = "Spring")]
     pub length: f32,
@@ -285,6 +297,9 @@ impl Default for Joint2DComponent {
             limits_enabled: false,
             limit_min: -45.0,
             limit_max: 45.0,
+            motor_enabled: false,
+            motor_speed: 0.0,
+            motor_max_force: 1000.0,
             length: 1.0,
             stiffness: 100.0,
             damping: 5.0,
