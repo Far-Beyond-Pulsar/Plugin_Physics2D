@@ -10,6 +10,7 @@ mod components;
 #[cfg(feature = "editor")]
 mod editor;
 mod events;
+mod joints;
 mod layers;
 mod outline;
 mod shapes;
@@ -29,6 +30,11 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
     });
     p.components().class::<Collider2DComponent>(ClassSpec {
         actor: Some(ActorTable::of_world::<Collider2DComponent>()),
+        ..ClassSpec::default()
+    });
+    p.components().class::<Joint2DComponent>(ClassSpec {
+        requires: &[RIGID_BODY_2D_CLASS_NAME],
+        actor: Some(ActorTable::of_world::<Joint2DComponent>()),
         ..ClassSpec::default()
     });
     p.components().class::<Character2DComponent>(ClassSpec {

@@ -18,6 +18,7 @@ use rapier2d::prelude::*;
 use crate::character;
 use crate::components::*;
 use crate::events::{self, Collector, EventIds, Touch};
+use crate::joints::Joint;
 use crate::layers::Layers;
 use crate::shapes;
 
@@ -37,16 +38,20 @@ pub(crate) const STEP: System = System::new("pulsar.physics2d.step", run).after(
 pub(crate) struct Session {
     pub(crate) pipeline: PhysicsPipeline,
     params: IntegrationParameters,
-    islands: IslandManager,
+    pub(crate) islands: IslandManager,
     broad_phase: DefaultBroadPhase,
     pub(crate) narrow_phase: NarrowPhase,
     pub(crate) bodies: RigidBodySet,
     pub(crate) colliders: ColliderSet,
-    impulse_joints: ImpulseJointSet,
-    multibody_joints: MultibodyJointSet,
+    pub(crate) impulse_joints: ImpulseJointSet,
+    pub(crate) multibody_joints: MultibodyJointSet,
     ccd: CCDSolver,
     /// The body of each simulated object.
     pub(crate) owners: HashMap<Entity, RigidBodyHandle>,
+    /// The joints playing components ask for, by component instance.
+    pub(crate) joints: HashMap<Entity, Joint>,
+    /// Bodies came or went since the joints were last connected.
+    bodies_changed: bool,
     /// Whose each collider is, for events.
     tags: HashMap<ColliderHandle, Tag>,
     /// Colliders removed since the last step, whose tags the step's "stopped
@@ -81,6 +86,8 @@ impl Default for Session {
             multibody_joints: MultibodyJointSet::new(),
             ccd: CCDSolver::new(),
             owners: HashMap::new(),
+            joints: HashMap::new(),
+            bodies_changed: false,
             tags: HashMap::new(),
             gone: Vec::new(),
             collector: Collector::default(),
@@ -138,8 +145,14 @@ impl Session {
         }
     }
 
+    /// Nothing is simulated or asked for.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.owners.is_empty() && self.joints.is_empty()
+    }
+
     fn remove(&mut self, owner: Entity) {
         if let Some(handle) = self.owners.remove(&owner) {
+            self.bodies_changed = true;
             if let Some(body) = self.bodies.get(handle) {
                 self.gone.extend_from_slice(body.colliders());
             }
@@ -243,6 +256,7 @@ fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
         );
     }
     session.owners.insert(owner, handle);
+    session.bodies_changed = true;
 }
 
 /// `lock_rotations` only when `locked`.
@@ -267,7 +281,7 @@ macro_rules! lifecycle {
                 let scope = cx.session();
                 let empty = scope.resource_mut::<Session>().map(|s| {
                     s.remove(owner);
-                    s.owners.is_empty()
+                    s.is_empty()
                 });
                 if empty == Some(true) {
                     scope.remove_resource::<Session>();
@@ -311,6 +325,9 @@ fn run(ctx: &mut SystemContext<'_>) {
     if seconds <= 0.0 {
         return;
     }
+    if std::mem::take(&mut session.bodies_changed) {
+        session.connect_joints(world);
+    }
     let drivers = character::collect(world);
     character::drive(session, &drivers);
     follow_transforms(world, session);
@@ -336,7 +353,7 @@ fn run(ctx: &mut SystemContext<'_>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pulsar_events::EventHub;
     use pulsar_events::gamma::{Channel, DynValue, SubscribeOptions};
@@ -345,12 +362,12 @@ mod tests {
     use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
     use pulsar_world_registry::{ComponentRuntimeState, tick_live_components};
 
-    fn attach<T: Component>(world: &mut World, owner: Entity, class: &str, value: T) {
+    pub(crate) fn attach<T: Component>(world: &mut World, owner: Entity, class: &str, value: T) {
         let instance = attachments::spawn_instance(world, owner, NewInstance::new(class)).unwrap();
         world.insert(instance, value);
     }
 
-    fn object(world: &mut World, x: f64, y: f64) -> Entity {
+    pub(crate) fn object(world: &mut World, x: f64, y: f64) -> Entity {
         let e = world.spawn();
         world.insert(
             e,

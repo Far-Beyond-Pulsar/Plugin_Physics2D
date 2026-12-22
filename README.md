@@ -11,7 +11,7 @@ at `plugins/vendor/physics2d`; it builds only inside a Pulsar-Native checkout.
 
 | Crate | Path | What |
 |---|---|---|
-| `physics2d_plugin` | `./` (`src/`) | The plugin's root crate and its only crate: `RigidBody2DComponent` and `Collider2DComponent` (`components.rs`), the per-session Rapier 2D world and the `pulsar.physics2d.step` system (`sim.rs`); `build` in `lib.rs` registers them |
+| `physics2d_plugin` | `./` (`src/`) | The plugin's root crate and its only crate: `RigidBody2DComponent` and `Collider2DComponent` (`components.rs`; also `Joint2DComponent`, `joints.rs`), the per-session Rapier 2D world and the `pulsar.physics2d.step` system (`sim.rs`); `build` in `lib.rs` registers them |
 
 - It owns **no render pass**: the step writes the object's `Transform` X, Y and roll, which the sprites plugin's rows already read. Z is never touched.
 - **Requires**: nothing. A project enables or disables it in its `Pulsar.toml` (`[plugins]`).
@@ -20,7 +20,8 @@ at `plugins/vendor/physics2d`; it builds only inside a Pulsar-Native checkout.
 - Collision layers: the project names them and lists the pairs that do not touch (Project Settings, "Physics 2D"); a collider names its `layer`.
 - Kinematic bodies follow the object's transform (moving platforms, doors).
 - Blueprint events on `Collider2DComponent`: `collision_enter`/`exit` and, when either side is a sensor, `trigger_enter`/`exit` (namespace `physics2d`).
-- Not yet built: joints. See `.agents/2D_PLAN.md` in Pulsar-Native.
+- `Joint2DComponent` joins a body to another object's (by name) or the world: pin, weld, slider, spring and rope. It has no motor and does not break.
+- See `.agents/2D_PLAN.md` in Pulsar-Native.
 
 ## Building and testing
 

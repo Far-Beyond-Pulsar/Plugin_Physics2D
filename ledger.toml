@@ -32,3 +32,26 @@ disposition = "keep: owns movement, jump and camera settings for the 2D controll
 target_contract = ".agents/2D_PLAN.md"
 test = "none: no named test covers this row yet (#2312)"
 status = "unverified"
+
+[[class]]
+name = "Joint2DComponent"
+category = "Physics 2D"
+world_registered = true
+own_gpu_columns = false
+owner = "physics2d_plugin::components"
+disposition = "keep: owns a joint between two 2D bodies or a body and the world. Its class requires a rigid body."
+target_contract = ".agents/2D_PLAN.md"
+test = "physics2d_plugin::joints::tests"
+status = "unverified"
+
+# ── Lifecycle call sites ────────────────────────────────────────
+
+[[site]]
+pattern = "change-cursor"
+file = "plugins/vendor/physics2d/src/outline.rs"
+count = 5
+owner = "plugins/vendor/physics2d/src/outline.rs"
+disposition = "keep: independent cursors of the editor outlines; they are rebuilt only when a collider, its owner link, visibility, selection or a transform changes"
+target_contract = ".agents/2D_PLAN.md"
+test = "plugins/vendor/physics2d/src/outline.rs (a_collider_is_outlined_where_its_object_is)"
+status = "unverified"

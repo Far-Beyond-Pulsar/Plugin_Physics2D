@@ -200,3 +200,91 @@ impl Default for Character2DComponent {
 
 #[world_component]
 impl Character2DComponent {}
+
+pub const JOINT_2D_CLASS_NAME: &str = "Joint2DComponent";
+
+/// How a joint constrains its two bodies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable, Default)]
+pub enum Joint2DKind {
+    /// Turns about the anchor: a wheel, a door, a chain link. Limits are
+    /// angles in degrees from the start.
+    #[default]
+    Pin,
+    /// Holds the bodies as they are.
+    Weld,
+    /// Slides along `axis` without turning. Limits are distances.
+    Slider,
+    /// Pulls the anchors `length` apart with `stiffness` and `damping`.
+    Spring,
+    /// Keeps the anchors at most `length` apart.
+    Rope,
+}
+
+/// A joint between this object's body and another's, or the world.
+#[engine_class(category = "Physics 2D", clone, debug, serialize, deserialize)]
+#[category("Joint", category_color = "#F4C542")]
+#[category("Limits", category_color = "#A78BFA")]
+#[category("Spring", category_color = "#4ECDC4", default_collapsed = true)]
+#[serde(default)]
+pub struct Joint2DComponent {
+    #[property(category = "Joint")]
+    pub enabled: bool,
+    #[property(category = "Joint")]
+    pub kind: Joint2DKind,
+    /// Name of the object this joint connects to. Empty: the world.
+    #[property(category = "Joint")]
+    pub connected_object: String,
+    /// The joint's point on this object, in its space.
+    #[property(category = "Joint")]
+    pub anchor: [f32; 2],
+    /// Take the other end to be where `anchor` is when play starts.
+    #[property(category = "Joint")]
+    pub auto_connected_anchor: bool,
+    /// The other end when not automatic: in the connected object's space, or
+    /// a world position.
+    #[property(category = "Joint")]
+    pub connected_anchor: [f32; 2],
+    /// The slider's direction, in this object's space.
+    #[property(category = "Joint")]
+    pub axis: [f32; 2],
+    /// Whether the two joined bodies still collide.
+    #[property(category = "Joint")]
+    pub collide_connected: bool,
+    #[property(category = "Limits")]
+    pub limits_enabled: bool,
+    #[property(min = -100000.0, max = 100000.0, step = 0.1, category = "Limits")]
+    pub limit_min: f32,
+    #[property(min = -100000.0, max = 100000.0, step = 0.1, category = "Limits")]
+    pub limit_max: f32,
+    /// A spring's rest length, or a rope's longest.
+    #[property(min = 0.0, max = 100000.0, step = 0.01, category = "Spring")]
+    pub length: f32,
+    #[property(min = 0.0, max = 1000000.0, step = 0.1, category = "Spring")]
+    pub stiffness: f32,
+    #[property(min = 0.0, max = 1000000.0, step = 0.1, category = "Spring")]
+    pub damping: f32,
+}
+
+impl Default for Joint2DComponent {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            kind: Joint2DKind::Pin,
+            connected_object: String::new(),
+            anchor: [0.0; 2],
+            auto_connected_anchor: true,
+            connected_anchor: [0.0; 2],
+            axis: [1.0, 0.0],
+            collide_connected: false,
+            limits_enabled: false,
+            limit_min: -45.0,
+            limit_max: 45.0,
+            length: 1.0,
+            stiffness: 100.0,
+            damping: 5.0,
+        }
+    }
+}
+
+#[world_component]
+impl Joint2DComponent {}
