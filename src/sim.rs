@@ -18,6 +18,7 @@ use rapier2d::prelude::*;
 use crate::character;
 use crate::components::*;
 use crate::events::{self, Collector, EventIds, Touch};
+use crate::layers::Layers;
 
 /// The gravity of a level that sets none, metres per second squared.
 pub(crate) const GRAVITY: [f32; 2] = [0.0, -9.81];
@@ -51,6 +52,8 @@ pub(crate) struct Session {
     /// touching" events still need.
     gone: Vec<ColliderHandle>,
     collector: Collector,
+    /// The project's collision layers, read when the session starts.
+    layers: Layers,
     /// The hub the events are registered on, and their ids there.
     events: Option<(EventHub, EventIds)>,
 }
@@ -80,6 +83,7 @@ impl Default for Session {
             tags: HashMap::new(),
             gone: Vec::new(),
             collector: Collector::default(),
+            layers: Layers::from_config(engine_state::settings::global_config()),
             events: None,
         }
     }
@@ -210,6 +214,7 @@ fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
             .restitution(c.restitution)
             .density(c.density)
             .sensor(c.sensor)
+            .collision_groups(session.layers.groups(&c.layer))
             .active_events(ActiveEvents::COLLISION_EVENTS)
             // By default Rapier skips pairs with no dynamic body: a trigger
             // must see a kinematic platform or character. Two static
@@ -559,6 +564,50 @@ mod tests {
             tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
         }
         assert_eq!(*lifted.lock().unwrap(), other(crate_));
+    }
+
+    #[test]
+    fn a_collider_falls_through_the_layer_it_ignores() {
+        let config = engine_state::settings::global_config();
+        crate::layers::register(config);
+        let owner = config
+            .owner_handle(engine_state::settings::NS_PROJECT, crate::layers::OWNER)
+            .unwrap();
+        // Only these tests name these layers, and others use Default.
+        owner.set("layers", "Ghost, Floor").unwrap();
+        owner.set("ignored_layer_pairs", "Ghost/Floor").unwrap();
+
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let on = |layer: &str, half_extents: [f32; 2]| Collider2DComponent {
+            layer: layer.to_string(),
+            half_extents,
+            ..Default::default()
+        };
+        let floor = object(&mut world, 0.0, 0.0);
+        attach(
+            &mut world,
+            floor,
+            COLLIDER_2D_CLASS_NAME,
+            on("Floor", [20.0, 0.5]),
+        );
+        let bodies = [("Ghost", -3.0), ("Default", 3.0)].map(|(layer, x)| {
+            let e = object(&mut world, x, 3.0);
+            attach(&mut world, e, COLLIDER_2D_CLASS_NAME, on(layer, [0.5, 0.5]));
+            attach(
+                &mut world,
+                e,
+                RIGID_BODY_2D_CLASS_NAME,
+                RigidBody2DComponent::default(),
+            );
+            e
+        });
+        for _ in 0..180 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        let [ghost, solid] = bodies.map(|e| world.get::<Transform>(e).unwrap().load().position[1]);
+        assert!(ghost < -5.0, "it passed through: {ghost}");
+        assert!((solid - 1.0).abs() < 0.1, "it landed: {solid}");
     }
 
     #[test]

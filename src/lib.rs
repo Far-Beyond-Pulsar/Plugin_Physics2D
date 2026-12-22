@@ -10,10 +10,12 @@ mod components;
 #[cfg(feature = "editor")]
 mod editor;
 mod events;
+mod layers;
 mod outline;
 mod sim;
 
 pub use components::*;
+pub use layers::DEFAULT_LAYER;
 
 /// Everything the plugin registers.
 pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -31,6 +33,12 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.components().class::<Character2DComponent>(ClassSpec {
         requires: &[RIGID_BODY_2D_CLASS_NAME, COLLIDER_2D_CLASS_NAME],
         ..ClassSpec::default()
+    });
+    // The project's `physics2d` settings (collision layers).
+    p.add(pulsar_settings::project::ProjectSettingsRegistration {
+        origin: p.origin(),
+        name: "physics2d.layers",
+        register: layers::register,
     });
     // The colliders' outlines in an editor viewport.
     p.add(

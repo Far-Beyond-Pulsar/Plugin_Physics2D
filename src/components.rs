@@ -88,6 +88,10 @@ pub struct Collider2DComponent {
     /// Detects overlaps, does not push.
     #[property(category = "Shape")]
     pub sensor: bool,
+    /// The collision layer it is on (Project Settings, "Physics 2D"); empty:
+    /// `Default`.
+    #[property(category = "Shape")]
+    pub layer: String,
 }
 
 impl Default for Collider2DComponent {
@@ -101,6 +105,7 @@ impl Default for Collider2DComponent {
             restitution: 0.0,
             density: 1.0,
             sensor: false,
+            layer: String::new(),
         }
     }
 }
