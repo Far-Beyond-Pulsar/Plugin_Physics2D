@@ -28,6 +28,14 @@ pub enum Shape2D {
     Box,
     /// A disc of `radius`.
     Circle,
+    /// An upright pill: a segment of `half_height` either side of the centre,
+    /// rounded by `radius`.
+    Capsule,
+    /// The convex hull of `points` (three or more).
+    Polygon,
+    /// The open line through `points` in order: terrain. It has no area or
+    /// mass, so give it to static or kinematic objects.
+    Chain,
 }
 
 /// A 2D body: the object's x, y and roll are simulated while it plays.
@@ -76,9 +84,15 @@ pub struct Collider2DComponent {
     /// Half width and half height, world units (box).
     #[property(category = "Shape")]
     pub half_extents: [f32; 2],
-    /// Radius, world units (circle).
+    /// Radius, world units (circle and capsule).
     #[property(min = 0.001, max = 10000.0, step = 0.01, category = "Shape")]
     pub radius: f32,
+    /// Half the straight part of a capsule, world units.
+    #[property(min = 0.001, max = 10000.0, step = 0.01, category = "Shape")]
+    pub half_height: f32,
+    /// The corners of a polygon or chain, in the object's space.
+    #[property(category = "Shape")]
+    pub points: Vec<[f32; 2]>,
     #[property(min = 0.0, max = 10.0, step = 0.01, category = "Material")]
     pub friction: f32,
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Material")]
@@ -101,6 +115,8 @@ impl Default for Collider2DComponent {
             shape: Shape2D::Box,
             half_extents: [0.5, 0.5],
             radius: 0.5,
+            half_height: 0.5,
+            points: Vec::new(),
             friction: 0.5,
             restitution: 0.0,
             density: 1.0,

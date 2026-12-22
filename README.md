@@ -16,6 +16,7 @@ at `plugins/vendor/physics2d`; it builds only inside a Pulsar-Native checkout.
 - It owns **no render pass**: the step writes the object's `Transform` X, Y and roll, which the sprites plugin's rows already read. Z is never touched.
 - **Requires**: nothing. A project enables or disables it in its `Pulsar.toml` (`[plugins]`).
 - The editor gets four Create menu entries (static collider, physics box, trigger area, character), the colliders drawn as outlines in the viewport, and World Settings fields for gravity (`gravity2d_x`, `gravity2d_y`).
+- Collider shapes: box, circle, capsule, convex polygon and chain (an open line, for terrain).
 - Collision layers: the project names them and lists the pairs that do not touch (Project Settings, "Physics 2D"); a collider names its `layer`.
 - Kinematic bodies follow the object's transform (moving platforms, doors).
 - Blueprint events on `Collider2DComponent`: `collision_enter`/`exit` and, when either side is a sensor, `trigger_enter`/`exit` (namespace `physics2d`).

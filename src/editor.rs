@@ -100,7 +100,9 @@ const ENTRY_CHARACTER: Entry = Entry {
             ..Default::default()
         };
         let shape = Collider2DComponent {
-            half_extents: [0.4, 0.8],
+            shape: Shape2D::Capsule,
+            half_height: 0.4,
+            radius: 0.4,
             friction: 0.0,
             ..Default::default()
         };

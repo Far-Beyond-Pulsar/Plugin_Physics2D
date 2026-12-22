@@ -12,6 +12,7 @@ mod editor;
 mod events;
 mod layers;
 mod outline;
+mod shapes;
 mod sim;
 
 pub use components::*;

@@ -11,6 +11,7 @@ use pulsar_world_registry::pulsar_scene_model::attachments::{ComponentOwner, ena
 use pulsar_world_registry::pulsar_scene_model::{Selected, Transform, Visibility};
 
 use crate::components::*;
+use crate::shapes;
 
 const SOLID_COLOR: [f32; 4] = [0.45, 0.9, 0.45, 1.0];
 const SENSOR_COLOR: [f32; 4] = [0.35, 0.75, 1.0, 1.0];
@@ -18,21 +19,45 @@ const SELECTED_COLOR: [f32; 4] = [1.0, 0.72, 0.16, 1.0];
 /// Segments of a full circle.
 const CIRCLE_SEGMENTS: usize = 32;
 
-/// The outline of `collider` in its object's space: a closed loop of points.
-pub(crate) fn outline(collider: &Collider2DComponent) -> Vec<[f32; 2]> {
-    match collider.shape {
+/// The outline of `collider` in its object's space: points, and whether the
+/// last joins the first.
+pub(crate) fn outline(collider: &Collider2DComponent) -> (Vec<[f32; 2]>, bool) {
+    use std::f32::consts::{PI, TAU};
+    let radius = collider.radius.max(1e-3);
+    let points = match collider.shape {
         Shape2D::Box => {
             let [x, y] = collider.half_extents.map(|h| h.max(1e-3));
             vec![[-x, -y], [x, -y], [x, y], [-x, y]]
         }
-        Shape2D::Circle => arc(
-            [0.0, 0.0],
-            collider.radius.max(1e-3),
-            0.0,
-            std::f32::consts::TAU,
-            CIRCLE_SEGMENTS,
-        ),
-    }
+        Shape2D::Circle => arc([0.0, 0.0], radius, 0.0, TAU, CIRCLE_SEGMENTS),
+        Shape2D::Capsule => {
+            let h = collider.half_height.max(1e-3);
+            let half = CIRCLE_SEGMENTS / 2;
+            // Each cap includes its far end; the loop's edges are the sides.
+            let cap = |y: f32, from: f32| {
+                let step = PI / half as f32;
+                arc([0.0, y], radius, from, PI + step, half + 1)
+            };
+            let mut points = cap(h, 0.0);
+            points.extend(cap(-h, PI));
+            points
+        }
+        Shape2D::Polygon => shapes::builder(collider)
+            .map(|shape| {
+                let built = shape.build();
+                built
+                    .shape()
+                    .as_convex_polygon()
+                    .map(|polygon| polygon.points().iter().map(|p| [p.x, p.y]).collect())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default(),
+        Shape2D::Chain => {
+            let points = shapes::points(collider);
+            return (points.iter().map(|p| [p.x, p.y]).collect(), false);
+        }
+    };
+    (points, true)
 }
 
 /// `segments` points of the circle around `centre`, from angle `from` over
@@ -68,14 +93,20 @@ pub(crate) fn collider_lines(world: &World) -> Vec<helio::WorldVertex> {
         };
         let (sin, cos) = f64::from(transform.rotation[2]).to_radians().sin_cos();
         let [x, y, z] = transform.position;
-        let points: Vec<[f64; 3]> = outline(collider)
+        let (shape, closed) = outline(collider);
+        let points: Vec<[f64; 3]> = shape
             .into_iter()
             .map(|[px, py]| {
                 let (px, py) = (f64::from(px), f64::from(py));
                 [x + px * cos - py * sin, y + px * sin + py * cos, z]
             })
             .collect();
-        for (i, &from) in points.iter().enumerate() {
+        let edges = if closed {
+            points.len()
+        } else {
+            points.len().saturating_sub(1)
+        };
+        for (i, &from) in points.iter().enumerate().take(edges) {
             let to = points[(i + 1) % points.len()];
             lines.push(helio::WorldVertex::new(from, color));
             lines.push(helio::WorldVertex::new(to, color));
@@ -145,6 +176,41 @@ mod tests {
     use super::*;
     use pulsar_world_registry::pulsar_scene_model::TransformValue;
     use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
+
+    #[test]
+    fn each_shape_has_an_outline_of_its_extent() {
+        let extent = |c: Collider2DComponent| {
+            let (points, closed) = outline(&c);
+            let max = |axis: usize| points.iter().map(|p| p[axis]).fold(f32::MIN, f32::max);
+            (max(0), max(1), closed)
+        };
+        let capsule = Collider2DComponent {
+            shape: Shape2D::Capsule,
+            half_height: 2.0,
+            radius: 0.5,
+            ..Default::default()
+        };
+        let (x, y, closed) = extent(capsule);
+        assert!((x - 0.5).abs() < 1e-4 && (y - 2.5).abs() < 1e-4 && closed);
+        let points = vec![[0.0, 0.0], [3.0, 0.0], [0.0, 2.0], [0.5, 0.5]];
+        let polygon = Collider2DComponent {
+            shape: Shape2D::Polygon,
+            points: points.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            outline(&polygon).0.len(),
+            3,
+            "the inner point is not a corner"
+        );
+        assert_eq!(extent(polygon), (3.0, 2.0, true));
+        let chain = Collider2DComponent {
+            shape: Shape2D::Chain,
+            points,
+            ..Default::default()
+        };
+        assert_eq!(extent(chain), (3.0, 2.0, false));
+    }
 
     #[test]
     fn a_collider_is_outlined_where_its_object_is() {

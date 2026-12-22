@@ -19,6 +19,7 @@ use crate::character;
 use crate::components::*;
 use crate::events::{self, Collector, EventIds, Touch};
 use crate::layers::Layers;
+use crate::shapes;
 
 /// The gravity of a level that sets none, metres per second squared.
 pub(crate) const GRAVITY: [f32; 2] = [0.0, -9.81];
@@ -202,13 +203,17 @@ fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
     let handle = session
         .bodies
         .insert(builder.translation(translation).rotation(angle).build());
-    if let Some((instance, c)) = &collider_component {
-        let shape = match c.shape {
-            Shape2D::Box => {
-                ColliderBuilder::cuboid(c.half_extents[0].max(1e-3), c.half_extents[1].max(1e-3))
-            }
-            Shape2D::Circle => ColliderBuilder::ball(c.radius.max(1e-3)),
-        };
+    let shape = collider_component.as_ref().and_then(|(instance, c)| {
+        let shape = shapes::builder(c);
+        if shape.is_none() {
+            tracing::warn!(
+                "physics2d: a {:?} collider needs more points to make a shape",
+                c.shape
+            );
+        }
+        Some((*instance, c, shape?))
+    });
+    if let Some((instance, c, shape)) = shape {
         let collider = shape
             .friction(c.friction)
             .restitution(c.restitution)
@@ -232,7 +237,7 @@ fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
             collider,
             Tag {
                 owner,
-                component: *instance,
+                component: instance,
                 sensor: c.sensor,
             },
         );
@@ -608,6 +613,81 @@ mod tests {
         let [ghost, solid] = bodies.map(|e| world.get::<Transform>(e).unwrap().load().position[1]);
         assert!(ghost < -5.0, "it passed through: {ghost}");
         assert!((solid - 1.0).abs() < 0.1, "it landed: {solid}");
+    }
+
+    /// Drop a box with `shape` at `at` onto `ground` and return where it is
+    /// after three seconds.
+    fn drop_onto(
+        ground: Collider2DComponent,
+        shape: Collider2DComponent,
+        at: [f64; 2],
+    ) -> [f64; 3] {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let floor = object(&mut world, 0.0, 0.0);
+        attach(&mut world, floor, COLLIDER_2D_CLASS_NAME, ground);
+        let body = object(&mut world, at[0], at[1]);
+        attach(&mut world, body, COLLIDER_2D_CLASS_NAME, shape);
+        attach(
+            &mut world,
+            body,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent {
+                fixed_rotation: true,
+                ..Default::default()
+            },
+        );
+        for _ in 0..180 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        world.get::<Transform>(body).unwrap().load().position
+    }
+
+    #[test]
+    fn capsules_polygons_and_chains_collide() {
+        let slab = || Collider2DComponent {
+            half_extents: [20.0, 0.5],
+            ..Default::default()
+        };
+        // Half height 1 and radius 0.5: the centre rests 1.5 above the top.
+        let capsule = Collider2DComponent {
+            shape: Shape2D::Capsule,
+            half_height: 1.0,
+            radius: 0.5,
+            ..Default::default()
+        };
+        let at = drop_onto(slab(), capsule, [0.0, 4.0]);
+        assert!((at[1] - 2.0).abs() < 0.1, "capsule: {at:?}");
+
+        // A triangle whose base is 1 below its origin.
+        let triangle = Collider2DComponent {
+            shape: Shape2D::Polygon,
+            points: vec![[-1.0, -1.0], [1.0, -1.0], [0.0, 1.0]],
+            ..Default::default()
+        };
+        let at = drop_onto(slab(), triangle, [0.0, 4.0]);
+        assert!((at[1] - 1.5).abs() < 0.1, "polygon: {at:?}");
+
+        // A valley of line segments holds a circle at its bottom.
+        let valley = Collider2DComponent {
+            shape: Shape2D::Chain,
+            points: vec![[-6.0, 3.0], [-2.0, 0.0], [2.0, 0.0], [6.0, 3.0]],
+            ..Default::default()
+        };
+        let ball = Collider2DComponent {
+            shape: Shape2D::Circle,
+            ..Default::default()
+        };
+        let at = drop_onto(valley, ball, [0.0, 3.0]);
+        assert!((at[1] - 0.5).abs() < 0.1, "chain: {at:?}");
+
+        // Points on one line make no polygon.
+        let flat = Collider2DComponent {
+            shape: Shape2D::Polygon,
+            points: vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]],
+            ..Default::default()
+        };
+        assert!(shapes::builder(&flat).is_none());
     }
 
     #[test]
