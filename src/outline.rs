@@ -1,12 +1,15 @@
 //! The colliders as the editor viewport draws them: each enabled one as a
 //! loop of world lines in its object's plane, sensors and selected objects in
-//! their own colours. Rebuilt when a collider or its object changes.
+//! their own colours. Rebuilt when a collider or its object changes; other
+//! objects moving costs only a look at the journals.
 //!
 //! An outline is placed as the simulation places the body: the object's own
 //! `Transform` X, Y and roll (parents and scale take no part).
 
+use std::collections::HashSet;
+
 use engine_backend::subsystems::render::EditorLines;
-use pulsar_scenedb::{ChangeCursor, ChangeRead, ComponentChange, World};
+use pulsar_scenedb::{ChangeCursor, ChangeRead, ComponentChange, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::attachments::{ComponentOwner, enabled_components};
 use pulsar_world_registry::pulsar_scene_model::{Selected, Transform, Visibility};
 
@@ -125,6 +128,10 @@ pub(crate) struct ColliderLines {
     /// The world revision at the last poll; a smaller one means the world was
     /// replaced, and the cursors with it.
     revision: u64,
+    /// The collider instances at the last build, and their objects: what a
+    /// change must be about to matter.
+    instances: HashSet<Entity>,
+    owners: HashSet<Entity>,
     drawn: Option<Vec<helio::WorldVertex>>,
 }
 
@@ -140,6 +147,8 @@ impl ColliderLines {
             ],
             scratch: Vec::new(),
             revision: world.revision(),
+            instances: HashSet::new(),
+            owners: HashSet::new(),
             drawn: None,
         }
     }
@@ -152,13 +161,29 @@ impl EditorLines for ColliderLines {
         }
         self.revision = world.revision();
         let mut changed = self.drawn.is_none();
-        for cursor in &mut self.cursors {
+        for (index, cursor) in self.cursors.iter_mut().enumerate() {
             self.scratch.clear();
-            let read = world.read_changes(cursor, &mut self.scratch);
-            changed |= read == ChangeRead::Overflowed || !self.scratch.is_empty();
+            changed |= world.read_changes(cursor, &mut self.scratch) == ChangeRead::Overflowed;
+            changed |= self.scratch.iter().any(|change| match index {
+                // A collider appeared, changed or went.
+                0 => true,
+                // Attached, detached, enabled or disabled.
+                1 => {
+                    self.instances.contains(&change.entity)
+                        || world.get::<Collider2DComponent>(change.entity).is_some()
+                }
+                // An object moved, was shown or hidden, or selected.
+                _ => self.owners.contains(&change.entity),
+            });
         }
         if !changed {
             return None;
+        }
+        self.instances.clear();
+        self.owners.clear();
+        for (instance, owner, _) in enabled_components::<Collider2DComponent>(world) {
+            self.instances.insert(instance);
+            self.owners.insert(owner);
         }
         let lines = collider_lines(world);
         if self.drawn.as_ref() == Some(&lines) {
@@ -250,6 +275,13 @@ mod tests {
             assert_eq!(vertex.position.z, 2.0);
         }
         assert!(lines.poll(&world).is_none(), "nothing changed");
+        world
+            .get_mut::<Transform>(owner)
+            .unwrap()
+            .get_mut()
+            .position[0] = 20.0;
+        let moved = lines.poll(&world).expect("its object moved");
+        assert!(moved.iter().all(|v| v.position.x > 18.0), "{moved:?}");
         world
             .get_mut::<Collider2DComponent>(instance)
             .unwrap()
