@@ -136,6 +136,9 @@ fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
             .linear_damping(b.linear_damping)
             .angular_damping(b.angular_damping)
             .lock_rotations_if(b.fixed_rotation),
+        Some(b) if b.body_type == BodyType2D::Kinematic => {
+            RigidBodyBuilder::kinematic_position_based()
+        }
         _ => RigidBodyBuilder::fixed(),
     };
     let handle = session
@@ -194,6 +197,26 @@ macro_rules! lifecycle {
 }
 lifecycle!(RigidBody2DComponent, Collider2DComponent);
 
+/// Aim each kinematic body at where its object's transform now is; the step
+/// gives it the velocity that gets it there, which is what pushes others.
+fn follow_transforms(world: &World, session: &mut Session) {
+    for (&owner, &handle) in &session.owners {
+        let Some(body) = session.bodies.get_mut(handle) else {
+            continue;
+        };
+        if !body.is_kinematic() {
+            continue;
+        }
+        let Some(t) = world.get::<Transform>(owner).map(|t| t.load()) else {
+            continue;
+        };
+        body.set_next_kinematic_position(Pose::new(
+            Vector::new(t.position[0] as f32, t.position[1] as f32),
+            t.rotation[2].to_radians(),
+        ));
+    }
+}
+
 /// One frame: step the world and write each dynamic body back to its object.
 fn run(ctx: &mut SystemContext<'_>) {
     profiling::profile_scope!("Physics2D::Tick");
@@ -209,6 +232,7 @@ fn run(ctx: &mut SystemContext<'_>) {
     }
     let drivers = character::collect(world);
     character::drive(session, &drivers);
+    follow_transforms(world, session);
     session.step(gravity, seconds);
     character::settle(world, session, &drivers);
     for (&owner, &handle) in &session.owners {
@@ -319,6 +343,65 @@ mod tests {
             tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
         }
         world.get::<Transform>(ball).unwrap().load().position
+    }
+
+    #[test]
+    fn a_kinematic_body_follows_its_transform_and_carries_what_stands_on_it() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let platform = object(&mut world, 0.0, 0.0);
+        attach(
+            &mut world,
+            platform,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent {
+                half_extents: [3.0, 0.5],
+                ..Default::default()
+            },
+        );
+        attach(
+            &mut world,
+            platform,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent {
+                body_type: BodyType2D::Kinematic,
+                ..Default::default()
+            },
+        );
+        let crate_ = object(&mut world, 0.0, 1.0);
+        attach(
+            &mut world,
+            crate_,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent::default(),
+        );
+        attach(
+            &mut world,
+            crate_,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent::default(),
+        );
+        // Gravity does not move it.
+        for _ in 0..30 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        assert_eq!(
+            world.get::<Transform>(platform).unwrap().load().position,
+            [0.0; 3]
+        );
+        // Raised one unit a second.
+        for frame in 1..=120 {
+            world
+                .get_mut::<Transform>(platform)
+                .unwrap()
+                .get_mut()
+                .position[1] = f64::from(frame) / 60.0;
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        let at = |world: &World, e| world.get::<Transform>(e).unwrap().load().position;
+        assert_eq!(at(&world, platform)[1], 2.0, "the script's value is kept");
+        let top = at(&world, crate_)[1];
+        assert!((top - 3.0).abs() < 0.15, "the crate rides it: {top}");
     }
 
     #[test]

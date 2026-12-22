@@ -15,6 +15,9 @@ pub enum BodyType2D {
     Dynamic,
     /// Never moves.
     Static,
+    /// Moved by writing the object's transform (a moving platform, a door):
+    /// it pushes dynamic bodies and nothing pushes it.
+    Kinematic,
 }
 
 /// A collider's shape.
