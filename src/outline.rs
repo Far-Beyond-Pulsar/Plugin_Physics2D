@@ -42,22 +42,25 @@ pub(crate) fn outline(collider: &Collider2DComponent) -> (Vec<[f32; 2]>, bool) {
             points.extend(cap(-h, PI));
             points
         }
-        Shape2D::Polygon => shapes::builder(collider)
-            .map(|shape| {
-                let built = shape.build();
-                built
-                    .shape()
-                    .as_convex_polygon()
-                    .map(|polygon| polygon.points().iter().map(|p| [p.x, p.y]).collect())
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default(),
+        Shape2D::Polygon => hull(collider),
         Shape2D::Chain => {
             let points = shapes::points(collider);
             return (points.iter().map(|p| [p.x, p.y]).collect(), false);
         }
     };
     (points, true)
+}
+
+/// The corners of a polygon collider as the simulation builds it.
+fn hull(collider: &Collider2DComponent) -> Vec<[f32; 2]> {
+    let Some(shape) = shapes::builder(collider) else {
+        return Vec::new();
+    };
+    let built = shape.build();
+    let Some(polygon) = built.shape().as_convex_polygon() else {
+        return Vec::new();
+    };
+    polygon.points().iter().map(|p| [p.x, p.y]).collect()
 }
 
 /// `segments` points of the circle around `centre`, from angle `from` over
