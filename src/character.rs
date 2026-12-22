@@ -2,8 +2,8 @@
 //! contact is read back, and its camera is kept on it and inside the level.
 
 use pulsar_scenedb::{Entity, World};
-use pulsar_world_registry::pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_world_registry::pulsar_scene_model::Transform;
+use pulsar_world_registry::pulsar_scene_model::attachments::{self, ComponentOwner};
 use rapier2d::prelude::*;
 
 use crate::components::*;
@@ -28,15 +28,23 @@ pub(crate) fn collect(world: &World) -> Vec<Driver> {
     world
         .query::<(&Character2DComponent, &ComponentOwner)>()
         .filter(|(_, (c, link))| c.enabled && link.is_enabled())
-        .map(|(instance, (c, link))| Driver { owner: link.entity(), instance, state: c.clone() })
+        .map(|(instance, (c, link))| Driver {
+            owner: link.entity(),
+            instance,
+            state: c.clone(),
+        })
         .collect()
 }
 
 /// Before the step: the walk and the jump.
 pub(crate) fn drive(session: &mut Session, drivers: &[Driver]) {
     for d in drivers {
-        let Some(&handle) = session.owners.get(&d.owner) else { continue };
-        let Some(body) = session.bodies.get_mut(handle) else { continue };
+        let Some(&handle) = session.owners.get(&d.owner) else {
+            continue;
+        };
+        let Some(body) = session.bodies.get_mut(handle) else {
+            continue;
+        };
         let mut velocity = body.linvel();
         velocity.x = d.state.move_input.clamp(-1.0, 1.0) * d.state.walk_speed;
         if d.state.jump && d.state.grounded {
@@ -48,23 +56,34 @@ pub(crate) fn drive(session: &mut Session, drivers: &[Driver]) {
 
 /// Whether any collider of the body touches something beneath it.
 fn grounded(session: &Session, handle: RigidBodyHandle) -> bool {
-    let Some(body) = session.bodies.get(handle) else { return false };
+    let Some(body) = session.bodies.get(handle) else {
+        return false;
+    };
     body.colliders().iter().any(|&collider| {
-        session.narrow_phase.contact_pairs_with(collider).any(|pair| {
-            pair.has_any_active_contact()
-                && pair.manifolds.iter().any(|m| {
-                    // The normal points from the first collider to the second.
-                    let up = if pair.collider1 == collider { -m.data.normal.y } else { m.data.normal.y };
-                    !m.points.is_empty() && up > GROUND_NORMAL
-                })
-        })
+        session
+            .narrow_phase
+            .contact_pairs_with(collider)
+            .any(|pair| {
+                pair.has_any_active_contact()
+                    && pair.manifolds.iter().any(|m| {
+                        // The normal points from the first collider to the second.
+                        let up = if pair.collider1 == collider {
+                            -m.data.normal.y
+                        } else {
+                            m.data.normal.y
+                        };
+                        !m.points.is_empty() && up > GROUND_NORMAL
+                    })
+            })
     })
 }
 
 /// After the step: what the body stands on, the spent jump, and the camera.
 pub(crate) fn settle(world: &mut World, session: &Session, drivers: &[Driver]) {
     for d in drivers {
-        let Some(&handle) = session.owners.get(&d.owner) else { continue };
+        let Some(&handle) = session.owners.get(&d.owner) else {
+            continue;
+        };
         let on_ground = grounded(session, handle);
         // A jump request lasts one step: asked in the air it is not kept for the landing.
         let spent = d.state.jump;
@@ -87,11 +106,19 @@ fn place_camera(world: &mut World, d: &Driver) {
     if !has_camera {
         return;
     }
-    let Some(position) = world.get::<Transform>(d.owner).map(|t| t.load().position) else { return };
-    let half_height = pulsar_world_registry::get_component_property(world, d.owner, CAMERA, 0, "orthographic_size")
-        .ok()
-        .and_then(|v| v.as_f64())
-        .unwrap_or(7.0) as f32;
+    let Some(position) = world.get::<Transform>(d.owner).map(|t| t.load().position) else {
+        return;
+    };
+    let half_height = pulsar_world_registry::get_component_property(
+        world,
+        d.owner,
+        CAMERA,
+        0,
+        "orthographic_size",
+    )
+    .ok()
+    .and_then(|v| v.as_f64())
+    .unwrap_or(7.0) as f32;
     let half_width = half_height * d.state.camera_aspect.max(0.1);
     let mut eye = [position[0] as f32, position[1] as f32 + d.state.camera_lift];
     if d.state.clamp_camera {
@@ -99,16 +126,26 @@ fn place_camera(world: &mut World, d: &Driver) {
         eye[0] = clamp_view(eye[0], lo[0], hi[0], half_width);
         eye[1] = clamp_view(eye[1], lo[1], hi[1], half_height);
     }
-    let offset = [eye[0] - position[0] as f32, eye[1] - position[1] as f32, EYE_Z - position[2] as f32];
-    let current = pulsar_world_registry::get_component_property(world, d.owner, CAMERA, 0, "eye_offset")
-        .ok()
-        .and_then(|v| serde_json::from_value::<[f32; 3]>(v).ok());
+    let offset = [
+        eye[0] - position[0] as f32,
+        eye[1] - position[1] as f32,
+        EYE_Z - position[2] as f32,
+    ];
+    let current =
+        pulsar_world_registry::get_component_property(world, d.owner, CAMERA, 0, "eye_offset")
+            .ok()
+            .and_then(|v| serde_json::from_value::<[f32; 3]>(v).ok());
     if current.is_some_and(|c| c.iter().zip(offset).all(|(a, b)| (a - b).abs() < 1e-4)) {
         return;
     }
-    if let Err(error) =
-        pulsar_world_registry::set_component_property(world, d.owner, CAMERA, 0, "eye_offset", serde_json::json!(offset))
-    {
+    if let Err(error) = pulsar_world_registry::set_component_property(
+        world,
+        d.owner,
+        CAMERA,
+        0,
+        "eye_offset",
+        serde_json::json!(offset),
+    ) {
         tracing::warn!("character2d: {CAMERA}.eye_offset: {error}");
     }
 }
@@ -132,6 +169,10 @@ mod tests {
         assert_eq!(clamp_view(0.0, -50.0, 50.0, 10.0), 0.0);
         assert_eq!(clamp_view(48.0, -50.0, 50.0, 10.0), 40.0);
         assert_eq!(clamp_view(-90.0, -50.0, 50.0, 10.0), -40.0);
-        assert_eq!(clamp_view(5.0, -5.0, 5.0, 10.0), 0.0, "a view wider than the map is centred");
+        assert_eq!(
+            clamp_view(5.0, -5.0, 5.0, 10.0),
+            0.0,
+            "a view wider than the map is centred"
+        );
     }
 }
