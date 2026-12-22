@@ -11,7 +11,8 @@ use std::collections::HashSet;
 use engine_backend::subsystems::render::EditorLines;
 use pulsar_scenedb::{ChangeCursor, ChangeRead, ComponentChange, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::attachments::{ComponentOwner, enabled_components};
-use pulsar_world_registry::pulsar_scene_model::{Selected, Transform, Visibility};
+use pulsar_world_registry::pulsar_scene_model::shown::is_shown;
+use pulsar_world_registry::pulsar_scene_model::{Parent, Selected, Transform, Visibility};
 
 use crate::components::*;
 use crate::shapes;
@@ -84,7 +85,7 @@ fn arc(centre: [f32; 2], radius: f32, from: f32, sweep: f32, segments: usize) ->
 pub(crate) fn collider_lines(world: &World) -> Vec<helio::WorldVertex> {
     let mut lines = Vec::new();
     for (_, owner, collider) in enabled_components::<Collider2DComponent>(world) {
-        if !collider.enabled || world.get::<Visibility>(owner).is_some_and(|v| !v.visible) {
+        if !collider.enabled || !is_shown(world, owner) {
             continue;
         }
         let Some(transform) = world.get::<Transform>(owner).map(|t| t.load()) else {
@@ -144,6 +145,7 @@ impl ColliderLines {
                 world.open_change_cursor_coalesced::<Transform>(),
                 world.open_change_cursor::<Visibility>(),
                 world.open_change_cursor::<Selected>(),
+                world.open_change_cursor::<Parent>(),
             ],
             scratch: Vec::new(),
             revision: world.revision(),
@@ -172,7 +174,10 @@ impl EditorLines for ColliderLines {
                     self.instances.contains(&change.entity)
                         || world.get::<Collider2DComponent>(change.entity).is_some()
                 }
-                // An object moved, was shown or hidden, or selected.
+                // A flag or a parent, of an owner or of any object above it
+                // (the lines are compared below).
+                3 | 5 => true,
+                // An owner moved, or was selected.
                 _ => self.owners.contains(&change.entity),
             });
         }
