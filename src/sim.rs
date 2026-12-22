@@ -48,6 +48,8 @@ pub(crate) struct Session {
     ccd: CCDSolver,
     /// The body of each simulated object.
     pub(crate) owners: HashMap<Entity, RigidBodyHandle>,
+    /// The velocity of the platform each character last stood on.
+    pub(crate) carried: HashMap<Entity, Vector>,
     /// The joints playing components ask for, by component instance.
     pub(crate) joints: HashMap<Entity, Joint>,
     /// Joints that broke and have not been told of yet.
@@ -90,6 +92,7 @@ impl Default for Session {
             multibody_joints: MultibodyJointSet::new(),
             ccd: CCDSolver::new(),
             owners: HashMap::new(),
+            carried: HashMap::new(),
             joints: HashMap::new(),
             broken: Vec::new(),
             bodies_changed: false,
@@ -163,6 +166,7 @@ impl Session {
     }
 
     fn remove(&mut self, owner: Entity) {
+        self.carried.remove(&owner);
         if let Some(handle) = self.owners.remove(&owner) {
             self.bodies_changed = true;
             if let Some(body) = self.bodies.get(handle) {
@@ -343,8 +347,8 @@ fn run(ctx: &mut SystemContext<'_>) {
     }
     session.follow_joint_settings(world);
     let drivers = character::collect(world);
-    character::drive(session, &drivers);
     follow_transforms(world, session);
+    character::drive(session, &drivers, seconds);
     session.step(gravity, seconds);
     session.break_joints();
     character::settle(world, session, &drivers);
