@@ -538,7 +538,10 @@ pub(crate) mod tests {
         hub: &EventHub,
         name: &str,
         entity: Entity,
-    ) -> (std::sync::Arc<std::sync::Mutex<Vec<DynValue>>>, impl Sized) {
+    ) -> (
+        std::sync::Arc<std::sync::Mutex<Vec<DynValue>>>,
+        impl Sized + use<>,
+    ) {
         let id = hub
             .descriptor_by_name(name)
             .expect("registered in the physics2d namespace")
