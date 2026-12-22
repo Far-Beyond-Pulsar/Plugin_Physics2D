@@ -1,0 +1,190 @@
+//! The colliders as the editor viewport draws them: each enabled one as a
+//! loop of world lines in its object's plane, sensors and selected objects in
+//! their own colours. Rebuilt when a collider or its object changes.
+//!
+//! An outline is placed as the simulation places the body: the object's own
+//! `Transform` X, Y and roll (parents and scale take no part).
+
+use engine_backend::subsystems::render::EditorLines;
+use pulsar_scenedb::{ChangeCursor, ChangeRead, ComponentChange, World};
+use pulsar_world_registry::pulsar_scene_model::attachments::{ComponentOwner, enabled_components};
+use pulsar_world_registry::pulsar_scene_model::{Selected, Transform, Visibility};
+
+use crate::components::*;
+
+const SOLID_COLOR: [f32; 4] = [0.45, 0.9, 0.45, 1.0];
+const SENSOR_COLOR: [f32; 4] = [0.35, 0.75, 1.0, 1.0];
+const SELECTED_COLOR: [f32; 4] = [1.0, 0.72, 0.16, 1.0];
+/// Segments of a full circle.
+const CIRCLE_SEGMENTS: usize = 32;
+
+/// The outline of `collider` in its object's space: a closed loop of points.
+pub(crate) fn outline(collider: &Collider2DComponent) -> Vec<[f32; 2]> {
+    match collider.shape {
+        Shape2D::Box => {
+            let [x, y] = collider.half_extents.map(|h| h.max(1e-3));
+            vec![[-x, -y], [x, -y], [x, y], [-x, y]]
+        }
+        Shape2D::Circle => arc(
+            [0.0, 0.0],
+            collider.radius.max(1e-3),
+            0.0,
+            std::f32::consts::TAU,
+            CIRCLE_SEGMENTS,
+        ),
+    }
+}
+
+/// `segments` points of the circle around `centre`, from angle `from` over
+/// `sweep` radians, the end excluded.
+fn arc(centre: [f32; 2], radius: f32, from: f32, sweep: f32, segments: usize) -> Vec<[f32; 2]> {
+    (0..segments)
+        .map(|i| {
+            let angle = from + sweep * i as f32 / segments as f32;
+            [
+                centre[0] + radius * angle.cos(),
+                centre[1] + radius * angle.sin(),
+            ]
+        })
+        .collect()
+}
+
+/// Every shown collider of `world` as line segments (two vertices each).
+pub(crate) fn collider_lines(world: &World) -> Vec<helio::WorldVertex> {
+    let mut lines = Vec::new();
+    for (_, owner, collider) in enabled_components::<Collider2DComponent>(world) {
+        if !collider.enabled || world.get::<Visibility>(owner).is_some_and(|v| !v.visible) {
+            continue;
+        }
+        let Some(transform) = world.get::<Transform>(owner).map(|t| t.load()) else {
+            continue;
+        };
+        let color = if world.get::<Selected>(owner).is_some() {
+            SELECTED_COLOR
+        } else if collider.sensor {
+            SENSOR_COLOR
+        } else {
+            SOLID_COLOR
+        };
+        let (sin, cos) = f64::from(transform.rotation[2]).to_radians().sin_cos();
+        let [x, y, z] = transform.position;
+        let points: Vec<[f64; 3]> = outline(collider)
+            .into_iter()
+            .map(|[px, py]| {
+                let (px, py) = (f64::from(px), f64::from(py));
+                [x + px * cos - py * sin, y + px * sin + py * cos, z]
+            })
+            .collect();
+        for (i, &from) in points.iter().enumerate() {
+            let to = points[(i + 1) % points.len()];
+            lines.push(helio::WorldVertex::new(from, color));
+            lines.push(helio::WorldVertex::new(to, color));
+        }
+    }
+    lines
+}
+
+/// The editor line set: rebuilds when what it shows may have changed.
+pub(crate) struct ColliderLines {
+    cursors: Vec<ChangeCursor>,
+    scratch: Vec<ComponentChange>,
+    /// The world revision at the last poll; a smaller one means the world was
+    /// replaced, and the cursors with it.
+    revision: u64,
+    drawn: Option<Vec<helio::WorldVertex>>,
+}
+
+impl ColliderLines {
+    pub(crate) fn new(world: &World) -> Self {
+        Self {
+            cursors: vec![
+                world.open_change_cursor::<Collider2DComponent>(),
+                world.open_change_cursor::<ComponentOwner>(),
+                world.open_change_cursor_coalesced::<Transform>(),
+                world.open_change_cursor::<Visibility>(),
+                world.open_change_cursor::<Selected>(),
+            ],
+            scratch: Vec::new(),
+            revision: world.revision(),
+            drawn: None,
+        }
+    }
+}
+
+impl EditorLines for ColliderLines {
+    fn poll(&mut self, world: &World) -> Option<Vec<helio::WorldVertex>> {
+        if world.revision() < self.revision {
+            *self = Self::new(world);
+        }
+        self.revision = world.revision();
+        let mut changed = self.drawn.is_none();
+        for cursor in &mut self.cursors {
+            self.scratch.clear();
+            let read = world.read_changes(cursor, &mut self.scratch);
+            changed |= read == ChangeRead::Overflowed || !self.scratch.is_empty();
+        }
+        if !changed {
+            return None;
+        }
+        let lines = collider_lines(world);
+        if self.drawn.as_ref() == Some(&lines) {
+            return None;
+        }
+        self.drawn = Some(lines.clone());
+        Some(lines)
+    }
+}
+
+/// The plugin's editor line set over `world`.
+pub(crate) fn new_collider_lines(world: &World) -> Box<dyn EditorLines> {
+    Box::new(ColliderLines::new(world))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulsar_world_registry::pulsar_scene_model::TransformValue;
+    use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
+
+    #[test]
+    fn a_collider_is_outlined_where_its_object_is() {
+        let mut world = World::new();
+        let mut lines = ColliderLines::new(&world);
+        let owner = world.spawn();
+        world.insert(
+            owner,
+            Transform::new(TransformValue {
+                position: [10.0, 5.0, 2.0],
+                rotation: [0.0, 0.0, 90.0],
+                ..TransformValue::default()
+            }),
+        );
+        let instance = attachments::spawn_instance(
+            &mut world,
+            owner,
+            NewInstance::new(COLLIDER_2D_CLASS_NAME),
+        )
+        .unwrap();
+        world.insert(
+            instance,
+            Collider2DComponent {
+                half_extents: [2.0, 1.0],
+                ..Default::default()
+            },
+        );
+        let drawn = lines.poll(&world).expect("first poll draws");
+        assert_eq!(drawn.len(), 8, "four edges");
+        for vertex in &drawn {
+            // Turned a quarter: 1 wide either side, 2 high.
+            assert!((vertex.position.x - 10.0).abs() < 1.0 + 1e-6, "{vertex:?}");
+            assert!((vertex.position.y - 5.0).abs() < 2.0 + 1e-6, "{vertex:?}");
+            assert_eq!(vertex.position.z, 2.0);
+        }
+        assert!(lines.poll(&world).is_none(), "nothing changed");
+        world
+            .get_mut::<Collider2DComponent>(instance)
+            .unwrap()
+            .enabled = false;
+        assert_eq!(lines.poll(&world), Some(Vec::new()));
+    }
+}

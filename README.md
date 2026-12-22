@@ -15,7 +15,8 @@ at `plugins/vendor/physics2d`; it builds only inside a Pulsar-Native checkout.
 
 - It owns **no render pass**: the step writes the object's `Transform` X, Y and roll, which the sprites plugin's rows already read. Z is never touched.
 - **Requires**: nothing. A project enables or disables it in its `Pulsar.toml` (`[plugins]`).
-- Not yet built: joints, kinematic bodies, collision events, editor registrations. See `.agents/2D_PLAN.md` in Pulsar-Native.
+- The editor gets four Create menu entries (static collider, physics box, trigger area, character), the colliders drawn as outlines in the viewport, and World Settings fields for gravity (`gravity2d_x`, `gravity2d_y`).
+- Not yet built: joints, kinematic bodies, collision events. See `.agents/2D_PLAN.md` in Pulsar-Native.
 
 ## Building and testing
 

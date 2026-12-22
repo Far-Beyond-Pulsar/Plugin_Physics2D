@@ -9,6 +9,7 @@ mod character;
 mod components;
 #[cfg(feature = "editor")]
 mod editor;
+mod outline;
 mod sim;
 
 pub use components::*;
@@ -30,6 +31,14 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
         requires: &[RIGID_BODY_2D_CLASS_NAME, COLLIDER_2D_CLASS_NAME],
         ..ClassSpec::default()
     });
+    // The colliders' outlines in an editor viewport.
+    p.add(
+        engine_backend::subsystems::render::EditorLinesRegistration {
+            origin: p.origin(),
+            name: "physics2d.colliders",
+            new: outline::new_collider_lines,
+        },
+    );
     #[cfg(feature = "editor")]
     editor::build(p);
 }
