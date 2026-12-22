@@ -18,6 +18,11 @@ pub(crate) fn points(collider: &Collider2DComponent) -> Vec<Vector> {
         .collect()
 }
 
+/// The collider's offset from its object; a part that is not finite is none.
+pub(crate) fn offset(collider: &Collider2DComponent) -> [f32; 2] {
+    collider.offset.map(|v| if v.is_finite() { v } else { 0.0 })
+}
+
 /// Whether `points` enclose an area (not all on one line).
 fn has_area(points: &[Vector]) -> bool {
     let Some(&first) = points.first() else {
@@ -35,8 +40,14 @@ fn has_area(points: &[Vector]) -> bool {
         .any(|&p| along.perp_dot(p - first).abs() > MIN_SIZE * along.length())
 }
 
-/// The collider's shape; `None` when its points do not make one.
+/// The collider's shape at its offset from the body; `None` when its points do
+/// not make one.
 pub(crate) fn builder(collider: &Collider2DComponent) -> Option<ColliderBuilder> {
+    let [x, y] = offset(collider);
+    Some(shape(collider)?.translation(Vector::new(x, y)))
+}
+
+fn shape(collider: &Collider2DComponent) -> Option<ColliderBuilder> {
     let radius = collider.radius.max(MIN_SIZE);
     match collider.shape {
         Shape2D::Box => {

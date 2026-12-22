@@ -1,32 +1,113 @@
 //! Joints between a body and another's, or the world: each is kept while its
 //! component plays and made in Rapier as soon as both bodies exist.
 
+use std::collections::HashMap;
+
 use engine_backend::scene::class_spec::{ActorCx, WorldActor};
-use pulsar_scenedb::{Entity, World};
+use pulsar_scenedb::{ChangeCursor, ChangeRead, ComponentChange, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::Name;
 use rapier2d::prelude::*;
 
 use crate::components::*;
 use crate::sim::Session;
 
+/// How closely a motor holds its speed (up to its force): high enough that it
+/// does so within a step.
+const MOTOR_GAIN: f32 = 1.0e4;
+
 /// A joint a playing component asks for.
 pub(crate) struct Joint {
     owner: Entity,
     cfg: Joint2DComponent,
-    /// The Rapier joint, and the fixed body standing for the world if the
-    /// other end is the world.
-    made: Option<(ImpulseJointHandle, Option<RigidBodyHandle>)>,
+    /// The joint in Rapier, once made.
+    made: Option<Made>,
+}
+
+#[derive(Clone, Copy)]
+struct Made {
+    handle: ImpulseJointHandle,
+    /// The fixed body standing for the world, if the other end is the world.
+    anchor: Option<RigidBodyHandle>,
+    /// The connected object.
+    other: Option<Entity>,
+}
+
+/// A joint that broke in the last step, to be told.
+pub(crate) struct Broken {
+    pub(crate) owner: Entity,
+    /// The joint component.
+    pub(crate) component: Entity,
+    pub(crate) other: Option<Entity>,
+}
+
+/// One direction a joint pushes along, as the solver has it: what a unit
+/// impulse does to the two bodies, and the impulse it gave.
+#[derive(Clone, Copy)]
+struct Row {
+    lin: Vector,
+    ang1: f32,
+    ang2: f32,
+    impulse: f32,
+}
+
+/// Objects by name, for the joints that name one: searched the first time
+/// one asks, and again only after names change.
+#[derive(Default)]
+pub(crate) struct Names {
+    cursor: Option<ChangeCursor>,
+    by_name: Option<HashMap<String, Entity>>,
+    scratch: Vec<ComponentChange>,
+    /// How often the world was searched.
+    #[cfg(test)]
+    pub(crate) searches: u32,
+}
+
+impl Names {
+    /// Whether a name was added, changed or removed since the last look.
+    pub(crate) fn changed(&mut self, world: &World) -> bool {
+        let Some(cursor) = &mut self.cursor else {
+            return false;
+        };
+        self.scratch.clear();
+        let overflowed = world.read_changes(cursor, &mut self.scratch) == ChangeRead::Overflowed;
+        let changed = overflowed || !self.scratch.is_empty();
+        if changed {
+            self.by_name = None;
+        }
+        changed
+    }
+
+    /// The first object called `name`.
+    fn find(&mut self, world: &World, name: &str) -> Option<Entity> {
+        if self.cursor.is_none() {
+            self.cursor = Some(world.open_change_cursor::<Name>());
+        }
+        if self.by_name.is_none() {
+            #[cfg(test)]
+            {
+                self.searches += 1;
+            }
+            let mut by_name = HashMap::new();
+            for (entity, name) in world.query::<&Name>() {
+                by_name.entry(name.0.clone()).or_insert(entity);
+            }
+            self.by_name = Some(by_name);
+        }
+        self.by_name.as_ref()?.get(name).copied()
+    }
 }
 
 impl Session {
     /// Make every wanted joint whose bodies exist and that is not already
-    /// made. Called when bodies or joints come or go.
+    /// made. Called when bodies or joints come or go, or names change.
     pub(crate) fn connect_joints(&mut self, world: &World) {
+        // Never look a name up in a stale list.
+        self.names.changed(world);
         let mut joints = std::mem::take(&mut self.joints);
         for joint in joints.values_mut() {
             if joint
                 .made
-                .is_some_and(|(handle, _)| self.impulse_joints.get(handle).is_some())
+                .is_some_and(|made| self.impulse_joints.get(made.handle).is_some())
             {
                 continue;
             }
@@ -37,6 +118,37 @@ impl Session {
         self.joints = joints;
     }
 
+    /// Take the settings that may change during play (a Blueprint drives a
+    /// motor) from the components.
+    pub(crate) fn follow_joint_settings(&mut self, world: &World) {
+        for (&instance, joint) in &mut self.joints {
+            let Some(now) = world.get::<Joint2DComponent>(instance) else {
+                continue;
+            };
+            joint.cfg.break_force = now.break_force;
+            joint.cfg.break_torque = now.break_torque;
+            let motor = |c: &Joint2DComponent| {
+                (
+                    c.motor_enabled,
+                    c.motor_speed.to_bits(),
+                    c.motor_max_force.to_bits(),
+                )
+            };
+            if motor(now) == motor(&joint.cfg) {
+                continue;
+            }
+            joint.cfg.motor_enabled = now.motor_enabled;
+            joint.cfg.motor_speed = now.motor_speed;
+            joint.cfg.motor_max_force = now.motor_max_force;
+            // Changing a joint wakes its bodies.
+            if let Some(made) = joint.made
+                && let Some(rapier) = self.impulse_joints.get_mut(made.handle, true)
+            {
+                drive(&mut rapier.data, &joint.cfg);
+            }
+        }
+    }
+
     /// Forget the joint of the component instance `instance`.
     pub(crate) fn unjoin(&mut self, instance: Entity) {
         if let Some(mut joint) = self.joints.remove(&instance) {
@@ -44,8 +156,150 @@ impl Session {
         }
     }
 
+    /// Remove every joint that carried more than it can in the last step. It
+    /// stays gone until its component begins play again.
+    pub(crate) fn break_joints(&mut self) {
+        // The impulses left on a joint are those of the last substep.
+        let substep = self.params.dt / self.params.num_solver_iterations.max(1) as f32;
+        let overloaded: Vec<Entity> = self
+            .joints
+            .iter()
+            .filter(|(_, joint)| self.overloaded(joint, substep))
+            .map(|(&instance, _)| instance)
+            .collect();
+        for instance in overloaded {
+            let Some(mut joint) = self.joints.remove(&instance) else {
+                continue;
+            };
+            let other = joint.made.and_then(|made| made.other);
+            self.unmake(&mut joint);
+            self.broken.push(Broken {
+                owner: joint.owner,
+                component: instance,
+                other,
+            });
+        }
+    }
+
+    fn overloaded(&self, joint: &Joint, substep: f32) -> bool {
+        let over = |load: f32, limit: f32| limit > 0.0 && load > limit;
+        let cfg = &joint.cfg;
+        if !(cfg.break_force > 0.0 || cfg.break_torque > 0.0) || substep <= 0.0 {
+            return false;
+        }
+        joint
+            .made
+            .and_then(|made| self.impulse_joints.get(made.handle))
+            .and_then(|joint| self.load(joint, substep))
+            .is_some_and(|(force, torque)| {
+                over(force, cfg.break_force) || over(torque, cfg.break_torque)
+            })
+    }
+
+    /// The force, and the torque about the anchor, `joint` carried over the
+    /// last substep.
+    ///
+    /// Rapier keeps one impulse per solver row, and makes each row after the
+    /// locked ones independent of them (Gram-Schmidt over the mass matrix), so
+    /// the rows are rebuilt the same way before their impulses are added.
+    fn load(&self, joint: &ImpulseJoint, substep: f32) -> Option<(f32, f32)> {
+        let body1 = self.bodies.get(joint.body1())?;
+        let body2 = self.bodies.get(joint.body2())?;
+        let data = &joint.data;
+        let locked = data.locked_axes;
+        let limited = data.limit_axes & !locked;
+        let motored = data.motor_axes & !locked;
+        // A spring or rope has one row, along the line between its anchors.
+        if data.coupled_axes.intersects(JointAxesMask::LIN_AXES) {
+            let mut impulse = 0.0;
+            if motored.contains(JointAxesMask::LIN_X) {
+                impulse += data.motors[0].impulse;
+            }
+            if limited.contains(JointAxesMask::LIN_X) {
+                impulse += data.limits[0].impulse;
+            }
+            return Some((impulse.abs() / substep, 0.0));
+        }
+
+        let frame1 = *body1.position() * data.local_frame1;
+        let frame2 = *body2.position() * data.local_frame2;
+        let (sin, cos) = frame1.rotation.angle().sin_cos();
+        let axes = [Vector::new(cos, sin), Vector::new(-sin, cos)];
+        let r1 = frame2.translation - body1.center_of_mass();
+        let r2 = frame2.translation - body2.center_of_mass();
+        let row = |axis: usize, impulse: f32| match axes.get(axis) {
+            Some(&along) => Row {
+                lin: along,
+                ang1: r1.perp_dot(along),
+                ang2: r2.perp_dot(along),
+                impulse,
+            },
+            None => Row {
+                lin: Vector::new(0.0, 0.0),
+                ang1: 1.0,
+                ang2: 1.0,
+                impulse,
+            },
+        };
+        // Rapier's order: the angle first, then x and y.
+        const AXES: [(usize, JointAxesMask); 3] = [
+            (2, JointAxesMask::ANG_X),
+            (0, JointAxesMask::LIN_X),
+            (1, JointAxesMask::LIN_Y),
+        ];
+        let mut rows = Vec::with_capacity(6);
+        for (axis, mask) in AXES {
+            if locked.contains(mask) {
+                rows.push(row(axis, joint.impulses[axis]));
+            }
+        }
+        let locks = rows.len();
+        for (axis, mask) in AXES {
+            if limited.contains(mask) {
+                rows.push(row(axis, data.limits[axis].impulse));
+            }
+        }
+        let (mass1, mass2) = (body1.mass_properties(), body2.mass_properties());
+        let inv_mass = mass1.effective_inv_mass + mass2.effective_inv_mass;
+        let (inertia1, inertia2) = (
+            mass1.effective_world_inv_inertia,
+            mass2.effective_world_inv_inertia,
+        );
+        let dot = |a: Row, b: Row| {
+            a.lin.dot(inv_mass * b.lin) + inertia1 * a.ang1 * b.ang1 + inertia2 * a.ang2 * b.ang2
+        };
+        for j in 0..locks {
+            let base = rows[j];
+            let length = dot(base, base);
+            if length == 0.0 {
+                continue;
+            }
+            for other in &mut rows[j + 1..] {
+                let share = dot(*other, base) / length;
+                other.lin -= base.lin * share;
+                other.ang1 -= base.ang1 * share;
+                other.ang2 -= base.ang2 * share;
+            }
+        }
+        // Motor rows are solved as they are.
+        for (axis, mask) in AXES {
+            if motored.contains(mask) {
+                rows.push(row(axis, data.motors[axis].impulse));
+            }
+        }
+        let mut force = Vector::new(0.0, 0.0);
+        let mut turn = 0.0;
+        for row in rows {
+            force += row.lin * row.impulse;
+            turn += row.ang1 * row.impulse;
+        }
+        // What is left of the turning once the force at the anchor is taken out.
+        let torque = turn - r1.perp_dot(force);
+        Some((force.length() / substep, torque.abs() / substep))
+    }
+
     fn unmake(&mut self, joint: &mut Joint) {
-        let Some((handle, anchor)) = joint.made.take() else {
+        let Some(Made { handle, anchor, .. }) = joint.made.take() else {
             return;
         };
         self.impulse_joints.remove(handle, true);
@@ -66,16 +320,20 @@ impl Session {
         let Some(&body1) = self.owners.get(&joint.owner) else {
             return;
         };
+        let mut connected = None;
         let other = if cfg.connected_object.is_empty() {
             None
         } else {
             // A name nothing has yet, or an object with no body yet, waits.
-            let found = world
-                .query::<&Name>()
-                .find(|(_, name)| name.0 == cfg.connected_object)
-                .and_then(|(entity, _)| self.owners.get(&entity).copied());
+            let found = self
+                .names
+                .find(world, &cfg.connected_object)
+                .and_then(|entity| Some((entity, self.owners.get(&entity).copied()?)));
             match found {
-                Some(body2) if body2 != body1 => Some(body2),
+                Some((entity, body2)) if body2 != body1 => {
+                    connected = Some(entity);
+                    Some(body2)
+                }
                 _ => return,
             }
         };
@@ -117,7 +375,11 @@ impl Session {
             data(cfg, anchor1, anchor2, pose1.rotation.angle() - angle2),
             true,
         );
-        joint.made = Some((handle, world_body));
+        joint.made = Some(Made {
+            handle,
+            anchor: world_body,
+            other: connected,
+        });
     }
 }
 
@@ -160,7 +422,25 @@ fn data(cfg: &Joint2DComponent, anchor1: Vector, anchor2: Vector, turned: f32) -
     data.set_local_frame1(Pose::new(anchor1, axis_angle));
     data.set_local_frame2(Pose::new(anchor2, axis_angle + turned));
     data.set_contacts_enabled(cfg.collide_connected);
+    drive(&mut data, cfg);
     data
+}
+
+/// Set or clear the motor of `data` as `cfg` asks. Only pins and sliders have
+/// one.
+fn drive(data: &mut GenericJoint, cfg: &Joint2DComponent) {
+    let (axis, speed) = match cfg.kind {
+        Joint2DKind::Pin => (JointAxis::AngX, cfg.motor_speed.to_radians()),
+        Joint2DKind::Slider => (JointAxis::LinX, cfg.motor_speed),
+        Joint2DKind::Weld | Joint2DKind::Spring | Joint2DKind::Rope => return,
+    };
+    if !cfg.motor_enabled {
+        data.motor_axes.remove(axis.into());
+        return;
+    }
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    data.set_motor_velocity(axis, finite(speed), MOTOR_GAIN);
+    data.set_motor_max_force(axis, finite(cfg.motor_max_force).max(0.0));
 }
 
 impl WorldActor for Joint2DComponent {
@@ -206,8 +486,18 @@ mod tests {
     use super::*;
     use crate::sim::tests::{attach, object};
     use pulsar_events::EventHub;
+    use pulsar_events::gamma::DynValue;
     use pulsar_world_registry::pulsar_scene_model::{Transform, attachments};
     use pulsar_world_registry::{ComponentRuntimeState, tick_live_components};
+
+    /// Change the joint component of `owner`, as a script would.
+    fn set_joint(world: &mut World, owner: Entity, change: impl FnOnce(&mut Joint2DComponent)) {
+        let instance = attachments::instances(world, owner)
+            .into_iter()
+            .find(|i| world.get::<Joint2DComponent>(*i).is_some())
+            .unwrap();
+        change(&mut world.get_mut::<Joint2DComponent>(instance).unwrap());
+    }
 
     struct Level {
         world: World,
@@ -289,6 +579,145 @@ mod tests {
     }
 
     #[test]
+    fn a_pin_motor_turns_at_its_speed_and_follows_changes() {
+        let mut level = Level::new();
+        let wheel = |max_force: f32| Joint2DComponent {
+            motor_enabled: true,
+            motor_speed: 90.0,
+            motor_max_force: max_force,
+            ..Default::default()
+        };
+        let turning = level.crate_(0.0, 0.0, false, Some(wheel(1000.0)));
+        let stalled = level.crate_(10.0, 0.0, false, Some(wheel(0.0)));
+        let roll = |level: &Level, e| level.world.get::<Transform>(e).unwrap().load().rotation[2];
+        level.run(60);
+        let turned = roll(&level, turning);
+        assert!((turned + 90.0).abs() < 5.0, "clockwise: {turned}");
+        assert!(roll(&level, stalled).abs() < 1.0, "no force, no turn");
+
+        // What a Blueprint writes during play is followed.
+        set_joint(&mut level.world, turning, |c| c.motor_speed = -90.0);
+        level.run(60);
+        let back = roll(&level, turning);
+        assert!(back.abs() < 5.0, "back where it began: {back}");
+    }
+
+    #[test]
+    fn a_slider_motor_moves_along_its_axis() {
+        let mut level = Level::new();
+        let slider = level.crate_(
+            0.0,
+            0.0,
+            false,
+            Some(Joint2DComponent {
+                kind: Joint2DKind::Slider,
+                motor_enabled: true,
+                motor_speed: -2.0,
+                ..Default::default()
+            }),
+        );
+        level.run(60);
+        let at = level.at(slider);
+        assert!((at[0] - 2.0).abs() < 0.1 && at[1].abs() < 0.05, "{at:?}");
+        set_joint(&mut level.world, slider, |c| c.motor_speed = 0.0);
+        level.run(30);
+        let held = level.at(slider);
+        level.run(30);
+        assert!((level.at(slider)[0] - held[0]).abs() < 0.01, "stopped");
+    }
+
+    /// A welded unit box (mass 1, weight 9.81) with these limits.
+    fn weld(to: &str, anchor: [f32; 2], force: f32, torque: f32) -> Joint2DComponent {
+        Joint2DComponent {
+            kind: Joint2DKind::Weld,
+            connected_object: to.to_string(),
+            anchor,
+            break_force: force,
+            break_torque: torque,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_joint_breaks_over_its_force_and_says_so_once() {
+        let mut level = Level::new();
+        let _ = crate::events::register_all(&level.hub);
+        let weak = level.crate_(0.0, 0.0, false, Some(weld("", [0.0; 2], 5.0, 0.0)));
+        let strong = level.crate_(10.0, 0.0, false, Some(weld("", [0.0; 2], 30.0, 0.0)));
+        // Boxes already at the end of ropes from (x, 0).
+        let mut hung = |x: f32, force: f32| {
+            let rope = Joint2DComponent {
+                kind: Joint2DKind::Rope,
+                auto_connected_anchor: false,
+                connected_anchor: [x, 0.0],
+                length: 3.0,
+                break_force: force,
+                ..Default::default()
+            };
+            level.crate_(f64::from(x), -3.0, false, Some(rope))
+        };
+        let (snapped, holds) = (hung(20.0, 5.0), hung(30.0, 50.0));
+        let (hub, name) = (level.hub.clone(), crate::events::joint_broken_name());
+        let (heard, _a) = crate::sim::tests::listen_named(&hub, &name, weak);
+        let (quiet, _b) = crate::sim::tests::listen_named(&hub, &name, strong);
+        level.run(90);
+        assert!(level.at(weak)[1] < -5.0, "{:?}", level.at(weak));
+        assert!(level.at(strong)[1].abs() < 0.05, "{:?}", level.at(strong));
+        assert!(level.at(snapped)[1] < -6.0, "{:?}", level.at(snapped));
+        assert!(
+            (level.at(holds)[1] + 3.0).abs() < 0.15,
+            "{:?}",
+            level.at(holds)
+        );
+        // Once, with no connected object: the world.
+        assert_eq!(*heard.lock().unwrap(), vec![DynValue::U64(0)]);
+        assert!(quiet.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_joint_breaks_over_its_torque_about_the_anchor() {
+        let mut level = Level::new();
+        // Held 2 to the left of the body: its weight turns the joint with 19.6.
+        let weak = level.crate_(0.0, 0.0, false, Some(weld("", [-2.0, 0.0], 0.0, 10.0)));
+        let strong = level.crate_(10.0, 0.0, false, Some(weld("", [-2.0, 0.0], 30.0, 40.0)));
+        level.run(60);
+        assert!(level.at(weak)[1] < -2.0, "{:?}", level.at(weak));
+        assert!(level.at(strong)[1].abs() < 0.1, "{:?}", level.at(strong));
+    }
+
+    #[test]
+    fn a_chain_of_bodies_breaks_at_the_joint_that_is_over() {
+        // post - near - far, welded in a row: the near joint carries 19.6 and
+        // the far box's 14.7 of torque, the far joint 9.81 and none.
+        for (near_torque, near_breaks) in [(25.0, false), (10.0, true)] {
+            let mut level = Level::new();
+            let _ = crate::events::register_all(&level.hub);
+            let post = level.crate_(0.0, 0.0, true, None);
+            level.world.insert(post, Name("post".to_string()));
+            let near = level.crate_(
+                1.5,
+                0.0,
+                false,
+                Some(weld("post", [0.0; 2], 30.0, near_torque)),
+            );
+            level.world.insert(near, Name("near".to_string()));
+            let far = level.crate_(3.0, 0.0, false, Some(weld("near", [0.0; 2], 18.0, 5.0)));
+            let (hub, name) = (level.hub.clone(), crate::events::joint_broken_name());
+            let (near_heard, _a) = crate::sim::tests::listen_named(&hub, &name, near);
+            let (far_heard, _b) = crate::sim::tests::listen_named(&hub, &name, far);
+            level.run(60);
+            let expected = if near_breaks {
+                vec![DynValue::U64(post.bits())]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(*near_heard.lock().unwrap(), expected);
+            assert!(far_heard.lock().unwrap().is_empty(), "the far joint holds");
+            assert_eq!(level.at(near)[1] < -1.0, near_breaks);
+        }
+    }
+
+    #[test]
     fn a_weld_to_a_named_object_holds_a_body_in_the_air_until_it_is_removed() {
         let mut level = Level::new();
         // The joint begins before the object it names has a body.
@@ -317,6 +746,46 @@ mod tests {
         }
         level.run(60);
         assert!(level.at(held)[1] < 2.0, "it falls once unwelded");
+    }
+
+    #[test]
+    fn names_are_searched_once_until_one_changes() {
+        let mut level = Level::new();
+        let weld = |name: &str| Joint2DComponent {
+            kind: Joint2DKind::Weld,
+            connected_object: name.to_string(),
+            ..Default::default()
+        };
+        let held = level.crate_(3.0, 5.0, false, Some(weld("post")));
+        level.crate_(9.0, 5.0, false, Some(weld("missing")));
+        let post = level.crate_(0.0, 5.0, true, None);
+        level.world.insert(post, Name("elsewhere".to_string()));
+        level.run(2);
+        let searches = |level: &mut Level| {
+            level
+                .state
+                .scope_mut()
+                .resource_mut::<Session>()
+                .unwrap()
+                .names
+                .searches
+        };
+        assert_eq!(searches(&mut level), 1);
+        // Bodies come and go: the names are not searched again.
+        for x in 0..3 {
+            let extra = level.crate_(20.0 + f64::from(x), 0.0, true, None);
+            level.run(2);
+            for instance in attachments::instances(&level.world, extra) {
+                attachments::detach(&mut level.world, instance);
+            }
+            level.run(2);
+        }
+        assert_eq!(searches(&mut level), 1);
+        // A rename is found without any body changing.
+        level.world.insert(post, Name("post".to_string()));
+        level.run(90);
+        assert_eq!(searches(&mut level), 2);
+        assert!(level.at(held)[1] > 3.0, "welded: {:?}", level.at(held));
     }
 
     #[test]

@@ -16,11 +16,12 @@ at `plugins/vendor/physics2d`; it builds only inside a Pulsar-Native checkout.
 - It owns **no render pass**: the step writes the object's `Transform` X, Y and roll, which the sprites plugin's rows already read. Z is never touched.
 - **Requires**: nothing. A project enables or disables it in its `Pulsar.toml` (`[plugins]`).
 - The editor gets four Create menu entries (static collider, physics box, trigger area, character), the colliders drawn as outlines in the viewport, and World Settings fields for gravity (`gravity2d_x`, `gravity2d_y`).
-- Collider shapes: box, circle, capsule, convex polygon and chain (an open line, for terrain).
+- Collider shapes: box, circle, capsule, convex polygon and chain (an open line, for terrain). A collider may sit at an `offset` from its object, turned with it; the object's scale changes neither shape nor offset.
 - Collision layers: the project names them and lists the pairs that do not touch (Project Settings, "Physics 2D"); a collider names its `layer`.
 - Kinematic bodies follow the object's transform (moving platforms, doors).
+- A `Character2DComponent` rides platforms (kinematic bodies, and bodies a joint holds): it walks relative to what it stands on and keeps that speed when it jumps or walks off.
 - Blueprint events on `Collider2DComponent`: `collision_enter`/`exit` and, when either side is a sensor, `trigger_enter`/`exit` (namespace `physics2d`).
-- `Joint2DComponent` joins a body to another object's (by name) or the world: pin, weld, slider, spring and rope. It has no motor and does not break.
+- `Joint2DComponent` joins a body to another object's (by name) or the world: pin, weld, slider, spring and rope. A pin or slider can have a motor (speed and most torque or force, which Blueprints may change during play), and breaks over `break_force` or `break_torque` (zero: never), which sends `joint_broken`.
 - See `.agents/2D_PLAN.md` in Pulsar-Native.
 
 ## Building and testing

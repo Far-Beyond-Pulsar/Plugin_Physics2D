@@ -1,5 +1,5 @@
-//! The `physics2d` events: what starts and stops touching, for Blueprints and
-//! other subscribers, under Gamma's `physics2d` namespace
+//! The `physics2d` events: what starts and stops touching and which joints
+//! broke, for Blueprints and other subscribers, under Gamma's `physics2d` namespace
 //! (`physics2d::Collider2DComponent.collision_enter`).
 //!
 //! `collision_*` is between two solid colliders, `trigger_*` when either is a
@@ -7,6 +7,10 @@
 //! collider instance's channel. The fields are `entity` (this object),
 //! `component` (its collider) and `other` (the object touched). Static
 //! colliders do not report each other.
+//!
+//! `physics2d::Joint2DComponent.joint_broken` is heard on the joint's object
+//! and joint instance channels, with the same fields; `component` is the joint
+//! and `other` the object it held to (0: the world).
 
 use std::sync::Mutex;
 
@@ -17,7 +21,7 @@ use pulsar_world_registry::ComponentEventRegistration;
 use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
 use rapier2d::prelude::*;
 
-use crate::components::COLLIDER_2D_CLASS_NAME;
+use crate::components::{COLLIDER_2D_CLASS_NAME, JOINT_2D_CLASS_NAME};
 
 /// The Gamma namespace of the plugin's events.
 pub const NAMESPACE: &str = "physics2d";
@@ -87,6 +91,39 @@ impl Touch {
     }
 }
 
+const JOINT_BROKEN: &str = "joint_broken";
+
+fn joint_local_name() -> String {
+    format!("{JOINT_2D_CLASS_NAME}.{JOINT_BROKEN}")
+}
+
+/// The name scripts use for a broken joint.
+pub(crate) fn joint_broken_name() -> String {
+    format!("{NAMESPACE}::{}", joint_local_name())
+}
+
+fn joint_descriptor() -> EventDescriptor {
+    EventDescriptor::dynamic_in(
+        NAMESPACE,
+        joint_local_name(),
+        FIELDS.map(|field| (field, FieldType::U64)),
+    )
+    .expect("`physics2d` is not a reserved namespace")
+}
+
+inventory::submit! {
+    ComponentEventRegistration {
+        class_name: JOINT_2D_CLASS_NAME,
+        descriptor: joint_descriptor,
+        declaration: || EventDecl {
+            name: joint_broken_name(),
+            fields: FIELDS
+                .map(|field| EventField::new(field, Type::Entity))
+                .to_vec(),
+        },
+    }
+}
+
 macro_rules! offered {
     ($($touch:ident),*) => {$(
         inventory::submit! {
@@ -100,20 +137,24 @@ macro_rules! offered {
 }
 offered!(CollisionEnter, CollisionExit, TriggerEnter, TriggerExit);
 
-/// The events' ids on one hub, in [`Touch::ALL`]'s order.
-pub(crate) type EventIds = [Option<u64>; 4];
+/// The events' ids on one hub: [`Touch::ALL`]'s, then the broken joint's.
+pub(crate) type EventIds = [Option<u64>; 5];
 
 /// Register the events on `hub` (idempotent) and return their ids.
 pub(crate) fn register_all(hub: &EventHub) -> EventIds {
-    Touch::ALL.map(
-        |touch| match hub.register(touch.descriptor(), EventCategory::Physics) {
+    std::array::from_fn(|index| {
+        let descriptor = match Touch::ALL.get(index) {
+            Some(touch) => touch.descriptor(),
+            None => joint_descriptor(),
+        };
+        match hub.register(descriptor, EventCategory::Physics) {
             Ok(id) => Some(id),
             Err(error) => {
-                tracing::warn!(event = %touch.qualified_name(), %error, "2D physics event could not be registered");
+                tracing::warn!(index, %error, "2D physics event could not be registered");
                 None
             }
-        },
-    )
+        }
+    })
 }
 
 /// Tell `owner`, through its collider `component`, that it started or stopped
@@ -126,19 +167,37 @@ pub(crate) fn publish(
     component: Entity,
     other: Entity,
 ) {
-    let Some(id) = ids[touch as usize] else {
+    send(hub, ids[touch as usize], owner, component, other.bits());
+}
+
+/// Tell `owner`, through its joint `component`, that the joint broke. `other`
+/// is what it held to; none is the world.
+pub(crate) fn publish_broken(
+    hub: &EventHub,
+    ids: &EventIds,
+    owner: Entity,
+    component: Entity,
+    other: Option<Entity>,
+) {
+    let other = other.map_or(0, |e| e.bits());
+    send(hub, ids[Touch::ALL.len()], owner, component, other);
+}
+
+/// Publish on the object's and the component's channels.
+fn send(hub: &EventHub, id: Option<u64>, owner: Entity, component: Entity, other: u64) {
+    let Some(id) = id else {
         return;
     };
     for channel in [owner, component] {
         let fields = vec![
             DynValue::U64(owner.bits()),
             DynValue::U64(component.bits()),
-            DynValue::U64(other.bits()),
+            DynValue::U64(other),
         ];
         if let Err(error) =
             hub.publish_dyn(Channel::Entity(channel.bits()), DynEvent::new(id, fields))
         {
-            tracing::warn!(event = %touch.qualified_name(), %error, "2D physics event was refused");
+            tracing::warn!(event = id, %error, "2D physics event was refused");
         }
     }
 }

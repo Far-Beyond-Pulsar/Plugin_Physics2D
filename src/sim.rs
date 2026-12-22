@@ -18,7 +18,7 @@ use rapier2d::prelude::*;
 use crate::character;
 use crate::components::*;
 use crate::events::{self, Collector, EventIds, Touch};
-use crate::joints::Joint;
+use crate::joints::{Broken, Joint, Names};
 use crate::layers::Layers;
 use crate::shapes;
 
@@ -37,7 +37,7 @@ pub(crate) const STEP: System = System::new("pulsar.physics2d.step", run).after(
 /// One session's Rapier world.
 pub(crate) struct Session {
     pub(crate) pipeline: PhysicsPipeline,
-    params: IntegrationParameters,
+    pub(crate) params: IntegrationParameters,
     pub(crate) islands: IslandManager,
     broad_phase: DefaultBroadPhase,
     pub(crate) narrow_phase: NarrowPhase,
@@ -48,10 +48,16 @@ pub(crate) struct Session {
     ccd: CCDSolver,
     /// The body of each simulated object.
     pub(crate) owners: HashMap<Entity, RigidBodyHandle>,
+    /// The velocity of the platform each character last stood on.
+    pub(crate) carried: HashMap<Entity, Vector>,
     /// The joints playing components ask for, by component instance.
     pub(crate) joints: HashMap<Entity, Joint>,
+    /// Joints that broke and have not been told of yet.
+    pub(crate) broken: Vec<Broken>,
     /// Bodies came or went since the joints were last connected.
     bodies_changed: bool,
+    /// The object names joints look up.
+    pub(crate) names: Names,
     /// Whose each collider is, for events.
     tags: HashMap<ColliderHandle, Tag>,
     /// Colliders removed since the last step, whose tags the step's "stopped
@@ -86,8 +92,11 @@ impl Default for Session {
             multibody_joints: MultibodyJointSet::new(),
             ccd: CCDSolver::new(),
             owners: HashMap::new(),
+            carried: HashMap::new(),
             joints: HashMap::new(),
+            broken: Vec::new(),
             bodies_changed: false,
+            names: Names::default(),
             tags: HashMap::new(),
             gone: Vec::new(),
             collector: Collector::default(),
@@ -116,7 +125,8 @@ impl Session {
         );
     }
 
-    /// Publish what started and stopped touching in the last step.
+    /// Publish what started and stopped touching, and what broke, in the last
+    /// step.
     fn report(&mut self, hub: &EventHub) {
         if self.events.as_ref().is_none_or(|(on, _)| !on.ptr_eq(hub)) {
             self.events = Some((hub.clone(), events::register_all(hub)));
@@ -140,6 +150,11 @@ impl Session {
                 events::publish(hub, ids, touch, b.owner, b.component, a.owner);
             }
         }
+        if let Some((_, ids)) = &self.events {
+            for joint in self.broken.drain(..) {
+                events::publish_broken(hub, ids, joint.owner, joint.component, joint.other);
+            }
+        }
         for collider in self.gone.drain(..) {
             self.tags.remove(&collider);
         }
@@ -151,6 +166,7 @@ impl Session {
     }
 
     fn remove(&mut self, owner: Entity) {
+        self.carried.remove(&owner);
         if let Some(handle) = self.owners.remove(&owner) {
             self.bodies_changed = true;
             if let Some(body) = self.bodies.get(handle) {
@@ -325,13 +341,16 @@ fn run(ctx: &mut SystemContext<'_>) {
     if seconds <= 0.0 {
         return;
     }
-    if std::mem::take(&mut session.bodies_changed) {
+    let renamed = session.names.changed(world);
+    if std::mem::take(&mut session.bodies_changed) || renamed {
         session.connect_joints(world);
     }
+    session.follow_joint_settings(world);
     let drivers = character::collect(world);
-    character::drive(session, &drivers);
     follow_transforms(world, session);
+    character::drive(session, &drivers, seconds);
     session.step(gravity, seconds);
+    session.break_joints();
     character::settle(world, session, &drivers);
     for (&owner, &handle) in &session.owners {
         let Some(body) = session.bodies.get(handle) else {
@@ -511,8 +530,20 @@ pub(crate) mod tests {
         touch: Touch,
         entity: Entity,
     ) -> (std::sync::Arc<std::sync::Mutex<Vec<DynValue>>>, impl Sized) {
+        listen_named(hub, &touch.qualified_name(), entity)
+    }
+
+    /// Everything `entity` hears of the event `name`: the `other` of each.
+    pub(crate) fn listen_named(
+        hub: &EventHub,
+        name: &str,
+        entity: Entity,
+    ) -> (
+        std::sync::Arc<std::sync::Mutex<Vec<DynValue>>>,
+        impl Sized + use<>,
+    ) {
         let id = hub
-            .descriptor_by_name(&touch.qualified_name())
+            .descriptor_by_name(name)
             .expect("registered in the physics2d namespace")
             .id;
         let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -705,6 +736,47 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert!(shapes::builder(&flat).is_none());
+    }
+
+    #[test]
+    fn an_offset_collider_collides_where_it_is_drawn() {
+        let slab = || Collider2DComponent {
+            half_extents: [20.0, 0.5],
+            ..Default::default()
+        };
+        // The box sits 2 below its object, so the object rests 2 higher.
+        let at = drop_onto(
+            slab(),
+            Collider2DComponent {
+                offset: [0.0, -2.0],
+                ..Default::default()
+            },
+            [0.0, 6.0],
+        );
+        assert!((at[1] - 3.0).abs() < 0.1, "{at:?}");
+
+        // The floor itself may be offset: its top is at 4.5.
+        let at = drop_onto(
+            Collider2DComponent {
+                offset: [0.0, 4.0],
+                ..slab()
+            },
+            Collider2DComponent::default(),
+            [0.0, 8.0],
+        );
+        assert!((at[1] - 5.0).abs() < 0.1, "{at:?}");
+
+        // Sideways: an object left of a narrow floor lands on it with its
+        // collider, and falls without the offset.
+        let narrow = || Collider2DComponent::default();
+        let reaching = Collider2DComponent {
+            offset: [3.0, 0.0],
+            ..Default::default()
+        };
+        let at = drop_onto(narrow(), reaching, [-3.0, 3.0]);
+        assert!((at[1] - 1.0).abs() < 0.1, "{at:?}");
+        let at = drop_onto(narrow(), Collider2DComponent::default(), [-3.0, 3.0]);
+        assert!(at[1] < -5.0, "{at:?}");
     }
 
     #[test]

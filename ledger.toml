@@ -55,3 +55,13 @@ disposition = "keep: independent cursors of the editor outlines; they are rebuil
 target_contract = ".agents/2D_PLAN.md"
 test = "plugins/vendor/physics2d/src/outline.rs (a_collider_is_outlined_where_its_object_is)"
 status = "unverified"
+
+[[site]]
+pattern = "change-cursor"
+file = "plugins/vendor/physics2d/src/joints.rs"
+count = 2
+owner = "plugins/vendor/physics2d/src/joints.rs"
+disposition = "keep: the one cursor over object names, so joints search them once per change"
+target_contract = ".agents/2D_PLAN.md"
+test = "plugins/vendor/physics2d/src/joints.rs (names_are_searched_once_until_one_changes)"
+status = "unverified"
