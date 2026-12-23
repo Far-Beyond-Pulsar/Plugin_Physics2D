@@ -41,6 +41,13 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
         requires: &[RIGID_BODY_2D_CLASS_NAME, COLLIDER_2D_CLASS_NAME],
         ..ClassSpec::default()
     });
+    // The simulation reports contacts (`BeginOverlap`, `EndOverlap`, `Hit`).
+    p.add(
+        engine_backend::scene::game_hooks::ContactProducerRegistration {
+            origin: p.origin(),
+            name: "physics2d.contacts",
+        },
+    );
     // The project's `physics2d` settings (collision layers).
     p.add(pulsar_settings::project::ProjectSettingsRegistration {
         origin: p.origin(),
