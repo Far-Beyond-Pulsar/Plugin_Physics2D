@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use engine_backend::scene::class_spec::{ActorCx, SessionScope, WorldActor};
 use pulsar_events::EventHub;
+use pulsar_events::contacts::{ContactChange, Impact};
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::instances::resolve_instance;
 use pulsar_world_registry::pulsar_scene_model::Transform;
@@ -31,6 +32,8 @@ pub(crate) const GRAVITY_KEYS: [&str; 2] = ["gravity2d_x", "gravity2d_y"];
 /// A frame longer than this is simulated as this long (a hitch must not
 /// throw bodies through colliders).
 const MAX_STEP: f32 = 1.0 / 20.0;
+/// Who the contacts this simulation reports come from.
+const PRODUCER: &str = pulsar_plugins::origin!();
 
 pub(crate) const STEP: System = System::new("pulsar.physics2d.step", run).after(&[COMPONENTS]);
 
@@ -63,6 +66,9 @@ pub(crate) struct Session {
     /// Colliders removed since the last step, whose tags the step's "stopped
     /// touching" events still need.
     gone: Vec<ColliderHandle>,
+    /// Solid pairs that started touching in the last step, reported with the
+    /// next step's impulse added (contact is found a little early).
+    new_hits: Vec<(ColliderHandle, ColliderHandle, Impact)>,
     collector: Collector,
     /// The project's collision layers, read when the session starts.
     layers: Layers,
@@ -99,6 +105,7 @@ impl Default for Session {
             names: Names::default(),
             tags: HashMap::new(),
             gone: Vec::new(),
+            new_hits: Vec::new(),
             collector: Collector::default(),
             layers: Layers::from_config(engine_state::settings::global_config()),
             events: None,
@@ -125,6 +132,67 @@ impl Session {
         );
     }
 
+    /// Where and how hard `a` and `b` touch after the last step.
+    fn impact(&self, a: ColliderHandle, b: ColliderHandle) -> Impact {
+        let mut impact = Impact::default();
+        let Some(pair) = self.narrow_phase.contact_pair(a, b) else {
+            return impact;
+        };
+        let Some(first) = self.colliders.get(pair.collider1) else {
+            return impact;
+        };
+        let pose = *first.position();
+        let (mut point, mut normal, mut count) = (Vector::ZERO, Vector::ZERO, 0u32);
+        for manifold in pair.solver_manifolds() {
+            if manifold.data.solver_contacts.is_empty() {
+                continue;
+            }
+            normal += manifold.data.normal;
+            for contact in &manifold.points {
+                let local = manifold
+                    .subshape_pos1()
+                    .map_or(contact.local_p1, |shape| *shape * contact.local_p1);
+                point += pose * local;
+                count += 1;
+            }
+        }
+        if count > 0 {
+            let point = point / count as f32;
+            impact.point = [f64::from(point.x), f64::from(point.y), 0.0];
+        }
+        // The manifold's normal points from the first collider to the second.
+        let into_a = if pair.collider1 == a {
+            -normal.normalize_or_zero()
+        } else {
+            normal.normalize_or_zero()
+        };
+        impact.normal = [f64::from(into_a.x), f64::from(into_a.y), 0.0];
+        impact.impulse = f64::from(pair.total_impulse_magnitude());
+        impact
+    }
+
+    /// The hits that started a step ago, with this step's impulse.
+    fn settled_hits(&mut self) -> Vec<ContactChange> {
+        let mut changes = Vec::new();
+        for (a, b, mut impact) in std::mem::take(&mut self.new_hits) {
+            if let Some(pair) = self.narrow_phase.contact_pair(a, b) {
+                if pair.has_any_active_contact() {
+                    impact.impulse += f64::from(pair.total_impulse_magnitude());
+                }
+            }
+            if let (Some(x), Some(y)) = (self.tags.get(&a), self.tags.get(&b)) {
+                if x.owner != y.owner {
+                    changes.push(ContactChange::Hit {
+                        a: x.owner.bits(),
+                        b: y.owner.bits(),
+                        impact,
+                    });
+                }
+            }
+        }
+        changes
+    }
+
     /// Publish what started and stopped touching, and what broke, in the last
     /// step.
     fn report(&mut self, hub: &EventHub) {
@@ -137,6 +205,9 @@ impl Session {
             .lock()
             .map(|mut events| std::mem::take(&mut *events))
             .unwrap_or_default();
+        // Before this step's own events: an end must follow its start.
+        let mut contacts = self.settled_hits();
+        let mut started_solid = Vec::new();
         if let Some((_, ids)) = &self.events {
             for event in happened {
                 let (Some(&a), Some(&b)) = (
@@ -148,8 +219,35 @@ impl Session {
                 let touch = Touch::of(a.sensor || b.sensor, event.started());
                 events::publish(hub, ids, touch, a.owner, a.component, b.owner);
                 events::publish(hub, ids, touch, b.owner, b.component, a.owner);
+                if a.owner == b.owner {
+                    continue;
+                }
+                let (owner_a, owner_b) = (a.owner.bits(), b.owner.bits());
+                match touch {
+                    Touch::TriggerEnter => contacts.push(ContactChange::OverlapBegan {
+                        a: owner_a,
+                        b: owner_b,
+                    }),
+                    Touch::TriggerExit => contacts.push(ContactChange::OverlapEnded {
+                        a: owner_a,
+                        b: owner_b,
+                        removed: event.removed(),
+                    }),
+                    Touch::CollisionEnter => {
+                        started_solid.push((event.collider1(), event.collider2()));
+                    }
+                    Touch::CollisionExit => contacts.push(ContactChange::TouchEnded {
+                        a: owner_a,
+                        b: owner_b,
+                    }),
+                }
             }
         }
+        for (a, b) in started_solid {
+            let impact = self.impact(a, b);
+            self.new_hits.push((a, b, impact));
+        }
+        hub.report_contacts(PRODUCER, &contacts);
         if let Some((_, ids)) = &self.events {
             for joint in self.broken.drain(..) {
                 events::publish_broken(hub, ids, joint.owner, joint.component, joint.other);
@@ -180,6 +278,15 @@ impl Session {
                 &mut self.multibody_joints,
                 true,
             );
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // What was overlapping no longer is, to whoever outlives the session.
+        if let Some((hub, _)) = &self.events {
+            hub.end_contacts(PRODUCER);
         }
     }
 }
