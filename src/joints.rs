@@ -15,6 +15,15 @@ use crate::sim::Session;
 /// does so within a step.
 const MOTOR_GAIN: f32 = 1.0e4;
 
+/// The stiffness (Hz) of a joint that can break against its limits.
+///
+/// Rapier's limit rows push only in a substep that begins past the limit, and
+/// it keeps the last substep's impulse only. At the default joint stiffness a
+/// body resting on a stop sits within rounding of it, so that impulse is often
+/// nothing. This soft, it rests a few hundredths of a millimetre past the stop
+/// and the row carries the load in every substep.
+const BREAKABLE_STOP_HZ: f32 = 60.0;
+
 /// A joint a playing component asks for.
 pub(crate) struct Joint {
     owner: Entity,
@@ -125,8 +134,15 @@ impl Session {
             let Some(now) = world.get::<Joint2DComponent>(instance) else {
                 continue;
             };
+            let against_a_stop = breaks_against_a_stop(&joint.cfg);
             joint.cfg.break_force = now.break_force;
             joint.cfg.break_torque = now.break_torque;
+            if against_a_stop != breaks_against_a_stop(&joint.cfg)
+                && let Some(made) = joint.made
+                && let Some(rapier) = self.impulse_joints.get_mut(made.handle, true)
+            {
+                stiffen(&mut rapier.data, &joint.cfg);
+            }
             let motor = |c: &Joint2DComponent| {
                 (
                     c.motor_enabled,
@@ -422,8 +438,24 @@ fn data(cfg: &Joint2DComponent, anchor1: Vector, anchor2: Vector, turned: f32) -
     data.set_local_frame1(Pose::new(anchor1, axis_angle));
     data.set_local_frame2(Pose::new(anchor2, axis_angle + turned));
     data.set_contacts_enabled(cfg.collide_connected);
+    stiffen(&mut data, cfg);
     drive(&mut data, cfg);
     data
+}
+
+/// Whether a limit's load has to be read to break `cfg`'s joint.
+fn breaks_against_a_stop(cfg: &Joint2DComponent) -> bool {
+    (cfg.break_force > 0.0 || cfg.break_torque > 0.0)
+        && cfg.limits_enabled
+        && matches!(cfg.kind, Joint2DKind::Pin | Joint2DKind::Slider)
+}
+
+/// Give `data` the stiffness `cfg` asks for.
+fn stiffen(data: &mut GenericJoint, cfg: &Joint2DComponent) {
+    data.softness = GenericJoint::default().softness;
+    if breaks_against_a_stop(cfg) {
+        data.softness.natural_frequency = BREAKABLE_STOP_HZ;
+    }
 }
 
 /// Set or clear the motor of `data` as `cfg` asks. Only pins and sliders have
@@ -485,8 +517,8 @@ impl WorldActor for Joint2DComponent {
 mod tests {
     use super::*;
     use crate::sim::tests::{attach, object};
-    use pulsar_events::EventHub;
     use pulsar_events::gamma::DynValue;
+    use pulsar_events::{EventHub, FlushPoint};
     use pulsar_world_registry::pulsar_scene_model::{Transform, attachments};
     use pulsar_world_registry::{ComponentRuntimeState, tick_live_components};
 
@@ -551,6 +583,8 @@ mod tests {
         fn run(&mut self, frames: usize) {
             for _ in 0..frames {
                 tick_live_components(&mut self.world, &self.hub, 1.0 / 60.0, 1, &mut self.state);
+                // As the game loop does: events are queued until a flush.
+                self.hub.flush(FlushPoint::AfterSystems);
             }
         }
 
@@ -672,6 +706,31 @@ mod tests {
         // Once, with no connected object: the world.
         assert_eq!(*heard.lock().unwrap(), vec![DynValue::U64(0)]);
         assert!(quiet.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_slider_resting_on_its_stop_breaks_over_its_force() {
+        for (limit, breaks) in [(8.0, true), (30.0, false)] {
+            let mut level = Level::new();
+            // Along gravity, with stops so close that reaching one is no blow.
+            let slider = level.crate_(
+                0.0,
+                0.0,
+                false,
+                Some(Joint2DComponent {
+                    kind: Joint2DKind::Slider,
+                    axis: [0.0, 1.0],
+                    limits_enabled: true,
+                    limit_min: -1.0e-5,
+                    limit_max: 1.0e-5,
+                    break_force: limit,
+                    ..Default::default()
+                }),
+            );
+            level.run(60);
+            let at = level.at(slider);
+            assert_eq!(at[1] < -1.0, breaks, "{limit}: {at:?}");
+        }
     }
 
     #[test]
