@@ -5,6 +5,10 @@
 
 pulsar_plugins::installed!("pulsar-plugin.toml", build);
 
+// The level editor UI's text (`locales/`).
+#[cfg(feature = "editor")]
+rust_i18n::i18n!("locales", fallback = "en");
+
 mod character;
 mod components;
 #[cfg(feature = "editor")]

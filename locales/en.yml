@@ -1,0 +1,9 @@
+# physics 2D plugin, level editor UI - en
+
+Physics2D.Settings.Section: "Physics 2D"
+Physics2D.Settings.GravityX: "Gravity X"
+Physics2D.Settings.GravityY: "Gravity Y"
+Physics2D.Create.StaticCollider: "2D Static Collider"
+Physics2D.Create.Box: "2D Physics Box"
+Physics2D.Create.Trigger: "2D Trigger Area"
+Physics2D.Create.Character: "2D Character"

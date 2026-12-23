@@ -18,12 +18,14 @@ gpu = [
 dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/shared-dylibs"]
 # What the level editor shows for the plugin: its World Settings fields. A game
 # links the crate without it, so it takes no editor dependency.
-editor = ["gpu", "dep:ui_level_editor"]
+editor = ["gpu", "dep:ui_level_editor", "dep:rust-i18n"]
 
 [dependencies]
 plugin_editor_api = { workspace = true, optional = true }
 # The editor's extension points.
 ui_level_editor = { workspace = true, optional = true }
+# The editor's text (`locales/`).
+rust-i18n = { workspace = true, optional = true }
 pulsar_plugins = { workspace = true }
 engine_class_derive = { workspace = true }
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
