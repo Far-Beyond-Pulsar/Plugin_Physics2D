@@ -16,6 +16,7 @@ mod editor;
 mod events;
 mod joints;
 mod layers;
+#[cfg(feature = "gpu")]
 mod outline;
 mod shapes;
 mod sim;
@@ -59,6 +60,7 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
         register: layers::register,
     });
     // The colliders' outlines in an editor viewport.
+    #[cfg(feature = "gpu")]
     p.add(
         engine_backend::subsystems::render::EditorLinesRegistration {
             origin: p.origin(),
