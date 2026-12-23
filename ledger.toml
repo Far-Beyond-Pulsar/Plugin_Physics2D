@@ -49,9 +49,9 @@ status = "unverified"
 [[site]]
 pattern = "change-cursor"
 file = "plugins/vendor/physics2d/src/outline.rs"
-count = 5
+count = 6
 owner = "plugins/vendor/physics2d/src/outline.rs"
-disposition = "keep: independent cursors of the editor outlines; they are rebuilt only when a collider, its owner link, visibility, selection or a transform changes"
+disposition = "keep: independent cursors of the editor outlines; they are rebuilt only when a collider, its owner link, visibility, parent, selection or a transform changes"
 target_contract = ".agents/2D_PLAN.md"
 test = "plugins/vendor/physics2d/src/outline.rs (a_collider_is_outlined_where_its_object_is)"
 status = "unverified"
