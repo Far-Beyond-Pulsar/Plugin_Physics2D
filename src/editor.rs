@@ -24,17 +24,20 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         });
     }
 
-    for (axis, (id, label)) in [
-        ("physics2d.gravity_x", "Gravity X"),
-        ("physics2d.gravity_y", "Gravity Y"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let gravity: [(&str, fn() -> String); 2] = [
+        ("physics2d.gravity_x", || {
+            rust_i18n::t!("Physics2D.Settings.GravityX").into_owned()
+        }),
+        ("physics2d.gravity_y", || {
+            rust_i18n::t!("Physics2D.Settings.GravityY").into_owned()
+        }),
+    ];
+    for (axis, (id, label)) in gravity.into_iter().enumerate() {
         p.add(WorldSettingField {
             origin: p.origin(),
             id,
             section: "Physics 2D",
+            section_title: || rust_i18n::t!("Physics2D.Settings.Section").into_owned(),
             label,
             order: axis as i32,
             key: GRAVITY_KEYS[axis],
@@ -57,13 +60,13 @@ struct Entry {
 
 const ENTRY_STATIC: Entry = Entry {
     id: "physics2d.static_collider",
-    label: || "2D Static Collider".to_string(),
+    label: || rust_i18n::t!("Physics2D.Create.StaticCollider").into_owned(),
     order: 520,
     create: |state| add(state, "Ground 2D", vec![TypedComponent::new(ground())]),
 };
 const ENTRY_BOX: Entry = Entry {
     id: "physics2d.body",
-    label: || "2D Physics Box".to_string(),
+    label: || rust_i18n::t!("Physics2D.Create.Box").into_owned(),
     order: 521,
     create: |state| {
         add(
@@ -78,7 +81,7 @@ const ENTRY_BOX: Entry = Entry {
 };
 const ENTRY_TRIGGER: Entry = Entry {
     id: "physics2d.trigger",
-    label: || "2D Trigger Area".to_string(),
+    label: || rust_i18n::t!("Physics2D.Create.Trigger").into_owned(),
     order: 522,
     create: |state| {
         let area = Collider2DComponent {
@@ -91,7 +94,7 @@ const ENTRY_TRIGGER: Entry = Entry {
 };
 const ENTRY_CHARACTER: Entry = Entry {
     id: "physics2d.character",
-    label: || "2D Character".to_string(),
+    label: || rust_i18n::t!("Physics2D.Create.Character").into_owned(),
     order: 523,
     create: |state| {
         // A character does not tip over.
