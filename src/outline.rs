@@ -174,7 +174,15 @@ impl EditorLines for ColliderLines {
         }
         self.revision = world.revision();
         let mut changed = self.drawn.is_none();
-        for (index, cursor) in self.cursors.iter_mut().enumerate() {
+        // With no collider to outline, what moves is not looked at: a level can
+        // move thousands of objects a frame. The first collider to come builds
+        // the lines whatever these cursors missed.
+        let watched = if self.drawn.is_some() && self.owners.is_empty() {
+            2
+        } else {
+            self.cursors.len()
+        };
+        for (index, cursor) in self.cursors[..watched].iter_mut().enumerate() {
             self.scratch.clear();
             changed |= world.read_changes(cursor, &mut self.scratch) == ChangeRead::Overflowed;
             changed |= self.scratch.iter().any(|change| match index {
