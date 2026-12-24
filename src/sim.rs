@@ -68,7 +68,7 @@ pub(crate) struct Session {
     gone: Vec<ColliderHandle>,
     /// Solid pairs that started touching in the last step, reported with the
     /// next step's impulse added (contact is found a little early).
-    new_hits: Vec<(ColliderHandle, ColliderHandle, Impact)>,
+    new_hits: Vec<(ColliderHandle, ColliderHandle, Impact, f32)>,
     collector: Collector,
     /// The project's collision layers, read when the session starts.
     layers: Layers,
@@ -171,15 +171,42 @@ impl Session {
         impact
     }
 
+    /// How much of the speed `a` and `b` meet at they leave each other with.
+    fn bounce(&self, a: ColliderHandle, b: ColliderHandle) -> f32 {
+        let pair = self.narrow_phase.contact_pair(a, b);
+        let manifolds = pair.into_iter().flat_map(|pair| pair.solver_manifolds());
+        manifolds.map(|m| m.data.restitution).fold(0.0, f32::max)
+    }
+
+    /// How much faster a newton-second along `impact`'s normal makes
+    /// `collider`'s body there, metres per second: an impulse times this of
+    /// both bodies is how much it changed the speed they meet at.
+    fn gives(&self, collider: ColliderHandle, impact: &Impact) -> f64 {
+        let body = self
+            .colliders
+            .get(collider)
+            .and_then(|collider| self.bodies.get(collider.parent()?))
+            .filter(|body| body.is_dynamic());
+        let Some(body) = body else { return 0.0 };
+        let mass = body.mass_properties();
+        let [point, normal] =
+            [impact.point, impact.normal].map(|[x, y, _]| Vector::new(x as f32, y as f32));
+        let turn = (point - body.center_of_mass()).perp_dot(normal);
+        let along = normal.dot(mass.effective_inv_mass * normal);
+        f64::from(along + turn * turn * mass.effective_world_inv_inertia)
+    }
+
     /// The hits that started a step ago, with this step's impulse.
     fn settled_hits(&mut self) -> Vec<ContactChange> {
         let mut changes = Vec::new();
-        for (a, b, mut impact) in std::mem::take(&mut self.new_hits) {
+        for (a, b, mut impact, bounce) in std::mem::take(&mut self.new_hits) {
             if let Some(pair) = self.narrow_phase.contact_pair(a, b) {
                 if pair.has_any_active_contact() {
                     impact.impulse += f64::from(pair.total_impulse_magnitude());
                 }
             }
+            let gives = self.gives(a, &impact) + self.gives(b, &impact);
+            impact.speed = impact.impulse * gives / f64::from(1.0 + bounce);
             if let (Some(x), Some(y)) = (self.tags.get(&a), self.tags.get(&b)) {
                 if x.owner != y.owner {
                     changes.push(ContactChange::Hit {
@@ -245,7 +272,7 @@ impl Session {
         }
         for (a, b) in started_solid {
             let impact = self.impact(a, b);
-            self.new_hits.push((a, b, impact));
+            self.new_hits.push((a, b, impact, self.bounce(a, b)));
         }
         hub.report_contacts(PRODUCER, &contacts);
         if let Some((_, ids)) = &self.events {
