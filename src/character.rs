@@ -6,7 +6,8 @@
 //! moves: a kinematic body, or a body a joint holds. A loose body (a crate) is
 //! ground like any other.
 
-use pulsar_scenedb::{Entity, World};
+use helio_component::components::CameraComponent;
+use pulsar_scenedb::{Entity, World, component_id};
 use pulsar_world_registry::pulsar_scene_model::Transform;
 use pulsar_world_registry::pulsar_scene_model::attachments::{self, ComponentOwner};
 use rapier2d::prelude::*;
@@ -14,8 +15,6 @@ use rapier2d::prelude::*;
 use crate::components::*;
 use crate::sim::Session;
 
-/// The camera class the character keeps on itself.
-const CAMERA: &str = "CameraComponent";
 /// How far in front of the 2D plane the orthographic eye stands.
 const EYE_Z: f32 = 10.0;
 /// A contact normal this close to straight up is ground.
@@ -165,25 +164,19 @@ pub(crate) fn settle(world: &mut World, session: &Session, drivers: &[Driver]) {
 /// Stand the owner's camera over the character, inside the bounds. The camera
 /// is placed through its `eye_offset`, which is in the owner's space.
 fn place_camera(world: &mut World, d: &Driver) {
-    let has_camera = attachments::instances(world, d.owner)
-        .iter()
-        .any(|i| attachments::meta(world, *i).is_some_and(|m| m.class_name == CAMERA));
-    if !has_camera {
+    let id = component_id::<CameraComponent>();
+    let Some(at) = attachments::holder_of(world, d.owner, id) else {
         return;
-    }
+    };
+    let Some(half_height) = world
+        .get::<CameraComponent>(at)
+        .map(|c| c.orthographic_size)
+    else {
+        return;
+    };
     let Some(position) = world.get::<Transform>(d.owner).map(|t| t.load().position) else {
         return;
     };
-    let half_height = pulsar_world_registry::get_component_property(
-        world,
-        d.owner,
-        CAMERA,
-        0,
-        "orthographic_size",
-    )
-    .ok()
-    .and_then(|v| v.as_f64())
-    .unwrap_or(7.0) as f32;
     let half_width = half_height * d.state.camera_aspect.max(0.1);
     let mut eye = [position[0] as f32, position[1] as f32 + d.state.camera_lift];
     if d.state.clamp_camera {
@@ -196,22 +189,12 @@ fn place_camera(world: &mut World, d: &Driver) {
         eye[1] - position[1] as f32,
         EYE_Z - position[2] as f32,
     ];
-    let current =
-        pulsar_world_registry::get_component_property(world, d.owner, CAMERA, 0, "eye_offset")
-            .ok()
-            .and_then(|v| serde_json::from_value::<[f32; 3]>(v).ok());
-    if current.is_some_and(|c| c.iter().zip(offset).all(|(a, b)| (a - b).abs() < 1e-4)) {
+    let Some(mut camera) = world.get_mut::<CameraComponent>(at) else {
         return;
-    }
-    if let Err(error) = pulsar_world_registry::set_component_property(
-        world,
-        d.owner,
-        CAMERA,
-        0,
-        "eye_offset",
-        serde_json::json!(offset),
-    ) {
-        tracing::warn!("character2d: {CAMERA}.eye_offset: {error}");
+    };
+    let near = |(a, b): (&f32, f32)| (a - b).abs() < 1e-4;
+    if !camera.eye_offset.iter().zip(offset).all(near) {
+        camera.eye_offset = offset;
     }
 }
 
