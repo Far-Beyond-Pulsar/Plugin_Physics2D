@@ -1,0 +1,26 @@
+# physics2d plugin translations - zh-CN
+
+# Property categories (keyed by the English text)
+"Body": "刚体"
+"Breaking": "断裂"
+"Camera": "摄像机"
+"Character": "角色"
+"Joint": "关节"
+"Limits": "限制"
+"Material": "材质"
+"Motor": "马达"
+"Shape": "形状"
+"Spring": "弹簧"
+
+Physics2D.Settings.Section: "2D 物理"
+Physics2D.Settings.GravityX: "重力 X"
+Physics2D.Settings.GravityY: "重力 Y"
+Physics2D.Create.StaticCollider: "2D 静态碰撞体"
+Physics2D.Create.Box: "2D 物理盒"
+Physics2D.Create.Trigger: "2D 触发区域"
+Physics2D.Create.Character: "2D 角色"
+
+# Settings text (keyed by the English text)
+"Collision": "碰撞"
+"Physics 2D": "2D 物理"
+"What collides in the 2D world": "2D 世界中哪些对象会发生碰撞"
