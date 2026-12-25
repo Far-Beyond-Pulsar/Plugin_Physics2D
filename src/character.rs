@@ -365,6 +365,31 @@ mod tests {
     }
 
     #[test]
+    fn a_character_walks_over_the_ground_and_stops_at_a_wall() {
+        let mut level = Level::new(BodyType2D::Kinematic, None);
+        // A collider with no body is static. Its near face is at x = 2.5, so
+        // the character (half a unit wide) stops at x = 2.
+        let wall = object(&mut level.world, 3.0, 1.5);
+        attach(
+            &mut level.world,
+            wall,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent {
+                half_extents: [0.5, 1.0],
+                ..Default::default()
+            },
+        );
+        level.run(30, [0.0; 2]);
+        level.set(|c| c.move_input = 1.0);
+        let walked = level.travel(30, [0.0; 2]);
+        assert!((walked - 1.0).abs() < 0.1, "it walks: {walked}");
+        level.run(150, [0.0; 2]);
+        let at = level.at(level.hero);
+        assert!((at[0] - 2.0).abs() < 0.1, "the wall holds it: {at:?}");
+        assert!((at[1] - 1.0).abs() < 0.1, "still on the ground: {at:?}");
+    }
+
+    #[test]
     fn a_jump_keeps_the_platforms_speed_until_it_lands() {
         let mut level = Level::new(BodyType2D::Kinematic, None);
         level.run(30, [0.0; 2]);
