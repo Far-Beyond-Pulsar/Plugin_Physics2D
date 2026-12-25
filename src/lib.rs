@@ -26,6 +26,9 @@ pub use layers::DEFAULT_LAYER;
 
 /// Everything the plugin registers.
 pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    // The property categories, translated where shown (`locales/`).
+    #[cfg(feature = "editor")]
+    pulsar_plugins::translations!(p);
     use engine_backend::scene::class_spec::ActorTable;
     use engine_backend::scene::{ClassSpec, ComponentsBuilder};
     p.components().class::<RigidBody2DComponent>(ClassSpec {

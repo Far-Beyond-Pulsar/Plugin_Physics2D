@@ -7,3 +7,20 @@ Physics2D.Create.StaticCollider: "2D Static Collider"
 Physics2D.Create.Box: "2D Physics Box"
 Physics2D.Create.Trigger: "2D Trigger Area"
 Physics2D.Create.Character: "2D Character"
+
+# Property categories (keyed by the English text)
+"Body": "Body"
+"Breaking": "Breaking"
+"Camera": "Camera"
+"Character": "Character"
+"Joint": "Joint"
+"Limits": "Limits"
+"Material": "Material"
+"Motor": "Motor"
+"Shape": "Shape"
+"Spring": "Spring"
+
+# Settings text (keyed by the English text)
+"Collision": "Collision"
+"Physics 2D": "Physics 2D"
+"What collides in the 2D world": "What collides in the 2D world"

@@ -1,0 +1,26 @@
+# physics2d plugin translations - es
+
+# Property categories (keyed by the English text)
+"Body": "Cuerpo"
+"Breaking": "Rotura"
+"Camera": "Cámara"
+"Character": "Personaje"
+"Joint": "Articulación"
+"Limits": "Límites"
+"Material": "Material"
+"Motor": "Motor"
+"Shape": "Forma"
+"Spring": "Resorte"
+
+Physics2D.Settings.Section: "Física 2D"
+Physics2D.Settings.GravityX: "Gravedad X"
+Physics2D.Settings.GravityY: "Gravedad Y"
+Physics2D.Create.StaticCollider: "Colisionador estático 2D"
+Physics2D.Create.Box: "Caja física 2D"
+Physics2D.Create.Trigger: "Área de activación 2D"
+Physics2D.Create.Character: "Personaje 2D"
+
+# Settings text (keyed by the English text)
+"Collision": "Colisión"
+"Physics 2D": "Física 2D"
+"What collides in the 2D world": "Qué colisiona en el mundo 2D"

@@ -1,0 +1,26 @@
+# physics2d plugin translations - ja
+
+# Property categories (keyed by the English text)
+"Body": "ボディ"
+"Breaking": "破壊"
+"Camera": "カメラ"
+"Character": "キャラクター"
+"Joint": "ジョイント"
+"Limits": "制限"
+"Material": "マテリアル"
+"Motor": "モーター"
+"Shape": "形状"
+"Spring": "ばね"
+
+Physics2D.Settings.Section: "2D 物理"
+Physics2D.Settings.GravityX: "重力 X"
+Physics2D.Settings.GravityY: "重力 Y"
+Physics2D.Create.StaticCollider: "2D 静的コライダー"
+Physics2D.Create.Box: "2D 物理ボックス"
+Physics2D.Create.Trigger: "2D トリガーエリア"
+Physics2D.Create.Character: "2D キャラクター"
+
+# Settings text (keyed by the English text)
+"Collision": "コリジョン"
+"Physics 2D": "2D 物理"
+"What collides in the 2D world": "2D ワールドで衝突するもの"
