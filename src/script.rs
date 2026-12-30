@@ -103,7 +103,7 @@ pub(crate) fn cast_ray(
 ) -> Option<(Entity, Vec3, Vec3, f64)> {
     let line = flat(end - start);
     let length = line.length();
-    if !(length > 0.0) {
+    if !length.is_finite() || length <= 0.0 {
         return None;
     }
     let ray = Ray::new(flat(start), line / length);
