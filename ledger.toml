@@ -65,3 +65,13 @@ disposition = "keep: the one cursor over object names, so joints search them onc
 target_contract = ".agents/2D_PLAN.md"
 test = "plugins/vendor/physics2d/src/joints.rs (names_are_searched_once_until_one_changes)"
 status = "unverified"
+
+[[site]]
+pattern = "property-edit"
+file = "plugins/vendor/physics2d/src/collider_mode.rs"
+count = 1
+owner = "physics2d_plugin::collider_mode (the 2D Colliders drag handles)"
+disposition = "keep: a drag writes the component as it goes, without an undo step; letting go records one"
+target_contract = ".agents/2D_PLAN.md"
+test = "none: no named test covers this site"
+status = "unverified"
