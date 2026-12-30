@@ -17,7 +17,13 @@ use crate::sim::{Session, with_session};
 
 /// The 2D part of a script's vector.
 pub(crate) fn flat(v: Vec3) -> Vector {
-    Vector::new(v.x, v.y)
+    Vector::new(finite(v.x), finite(v.y))
+}
+
+/// A script's number; zero for one that is not (a division by zero), which
+/// would take the body and its object with it.
+pub(crate) fn finite(value: f32) -> f32 {
+    if value.is_finite() { value } else { 0.0 }
 }
 
 /// The object of the body component `component`.

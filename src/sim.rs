@@ -59,34 +59,25 @@ impl Running {
     }
 }
 
-/// The running simulation, on one of the objects it simulates, where scripts
+/// The running simulation, on an entity of its own, where scripts
 /// find it ([`with_session`]). Weak: the session ends with its scope.
 pub(crate) struct Here(Weak<Mutex<Session>>);
 
-/// Keep [`Here`] on a live simulated object. Nothing to do on most frames.
+/// Keep [`Here`] in the world. On its own entity, not on a simulated object:
+/// a script that destroys that object must not lose the others the simulation
+/// until the next step. Nothing to do on most frames.
 pub(crate) fn show(world: &mut World, running: &Arc<Mutex<Session>>) {
     let found = world
         .query::<&Here>()
         .next()
         .map(|(entity, here)| (entity, here.0.ptr_eq(&Arc::downgrade(running))));
-    match found {
+    let entity = match found {
         Some((_, true)) => return,
-        // The last play's, on an object that outlived it.
-        Some((entity, false)) => drop(world.remove::<Here>(entity)),
-        None => {}
-    }
-    let owner = {
-        let session = running.lock().unwrap_or_else(PoisonError::into_inner);
-        session
-            .owners
-            .keys()
-            .copied()
-            .filter(|&owner| world.is_alive(owner))
-            .min_by_key(|owner| owner.bits())
+        // The last play's.
+        Some((entity, false)) => entity,
+        None => world.spawn(),
     };
-    if let Some(owner) = owner {
-        world.insert(owner, Here(Arc::downgrade(running)));
-    }
+    world.insert(entity, Here(Arc::downgrade(running)));
 }
 
 /// Run `ask` on `world`'s simulation; `None` while nothing is simulated.
