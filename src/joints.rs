@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use engine_backend::scene::class_spec::{ActorCx, WorldActor};
 use pulsar_scenedb::{ChangeCursor, ChangeRead, ComponentChange, Entity, World};
-use pulsar_world_registry::pulsar_scene_model::Name;
+use pulsar_world_registry::pulsar_scene_model::{Name, SceneWorldExt as _};
 use rapier2d::prelude::*;
 
 use crate::components::*;
@@ -87,7 +87,7 @@ impl Names {
         changed
     }
 
-    /// The first object called `name`.
+    /// The object with the id `name`, else the first one called that.
     fn find(&mut self, world: &World, name: &str) -> Option<Entity> {
         if self.cursor.is_none() {
             self.cursor = Some(world.open_change_cursor::<Name>());
@@ -103,7 +103,9 @@ impl Names {
             }
             self.by_name = Some(by_name);
         }
-        self.by_name.as_ref()?.get(name).copied()
+        world
+            .entity_for(name)
+            .or_else(|| self.by_name.as_ref()?.get(name).copied())
     }
 }
 
@@ -808,6 +810,24 @@ mod tests {
         }
         level.run(60);
         assert!(level.at(held)[1] < 2.0, "it falls once unwelded");
+    }
+
+    /// A copy has the name of what it was copied from, but its own id.
+    #[test]
+    fn a_joint_finds_its_object_by_id_before_name() {
+        use pulsar_world_registry::pulsar_scene_model::StableId;
+        let mut world = World::new();
+        let [first, copy] = ["first", "copy"].map(|id| {
+            let entity = world.spawn();
+            world.insert(entity, StableId(id.to_string()));
+            world.insert(entity, Name("Frame".to_string()));
+            entity
+        });
+        let mut names = Names::default();
+        assert_eq!(names.find(&world, "first"), Some(first));
+        assert_eq!(names.find(&world, "copy"), Some(copy));
+        assert!(names.find(&world, "Frame").is_some());
+        assert_eq!(names.find(&world, "nobody"), None);
     }
 
     #[test]
