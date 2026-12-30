@@ -112,6 +112,8 @@ pub(crate) fn collider_handles(collider: &Collider2DComponent) -> Vec<(Handle, [
             }
             handles
         }
+        // The content's cells are edited where the content is.
+        Shape2D::Cells => Vec::new(),
     }
 }
 
