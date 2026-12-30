@@ -10,14 +10,19 @@ pulsar_plugins::installed!("pulsar-plugin.toml", build);
 rust_i18n::i18n!("locales", fallback = "en");
 
 mod character;
+#[cfg(feature = "editor")]
+mod collider_mode;
 mod components;
 #[cfg(feature = "editor")]
 mod editor;
 mod events;
+#[cfg(any(feature = "editor", test))]
+mod handles;
 mod joints;
 mod layers;
 #[cfg(feature = "gpu")]
 mod outline;
+mod script;
 mod shapes;
 mod sim;
 
@@ -56,6 +61,12 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
             name: "physics2d.contacts",
         },
     );
+    // The `physics2d::` queries of scripts and Blueprints.
+    p.add(pulsar_world_registry::ScriptFunctionsRegistration {
+        origin: p.origin(),
+        namespace: "physics2d",
+        functions: script::all,
+    });
     // The project's `physics2d` settings (collision layers).
     p.add(pulsar_settings::project::ProjectSettingsRegistration {
         origin: p.origin(),

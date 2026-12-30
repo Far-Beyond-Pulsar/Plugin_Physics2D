@@ -7,6 +7,10 @@ Physics2D.Create.StaticCollider: "2D Static Collider"
 Physics2D.Create.Box: "2D Physics Box"
 Physics2D.Create.Trigger: "2D Trigger Area"
 Physics2D.Create.Character: "2D Character"
+Physics2D.Colliders.Mode: "2D Colliders"
+Physics2D.Colliders.Description: "Drag handles to shape the selected object's 2D colliders and joints"
+Physics2D.Colliders.Hint: "Drag a handle to reshape; Ctrl-click a corner to remove it"
+Physics2D.Colliders.Edit: "Edit 2D shape"
 
 # Property categories (keyed by the English text)
 "Body": "Body"

@@ -3,9 +3,12 @@
 
 use ui_level_editor::LevelEditorState;
 use ui_level_editor::commands::{CommandResult, TypedComponent};
-use ui_level_editor::extend::{CreateEntry, WorldSettingField, WorldSettingKind, add_object};
+use ui_level_editor::extend::{
+    CreateEntry, ToolModeRegistration, WorldSettingField, WorldSettingKind, add_object,
+};
 use ui_level_editor::scene_edit::{ObjectType, Transform};
 
+use crate::collider_mode::ColliderMode;
 use crate::components::*;
 use crate::sim::{GRAVITY, GRAVITY_KEYS};
 
@@ -23,6 +26,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             create: entry.create,
         });
     }
+
+    // Drag handles for colliders and joints, in the mode picker.
+    p.add(ToolModeRegistration {
+        origin: p.origin(),
+        id: "physics2d.colliders",
+        order: 20,
+        make: || Box::new(ColliderMode),
+    });
 
     let gravity: [(&str, fn() -> String); 2] = [
         ("physics2d.gravity_x", || {

@@ -1,8 +1,12 @@
 //! The 2D physics classes.
 
 use engine_class_derive::{engine_class, world_component};
+use glam::Vec3;
 use pulsar_reflection::Reflectable;
+use pulsar_scenedb::{Entity, World};
 use serde::{Deserialize, Serialize};
+
+use crate::script;
 
 pub const RIGID_BODY_2D_CLASS_NAME: &str = "RigidBody2DComponent";
 pub const COLLIDER_2D_CLASS_NAME: &str = "Collider2DComponent";
@@ -134,6 +138,90 @@ impl Default for Collider2DComponent {
 
 #[world_component]
 impl RigidBody2DComponent {}
+
+/// What scripts and Blueprints ask of a playing body. Vectors are in the 2D
+/// plane: their Z is ignored (and zero when returned). Nothing happens while
+/// the object is not simulated, and forces and impulses move dynamic bodies
+/// only. A `Character2DComponent` sets its body's horizontal velocity from
+/// `move_input` every frame, so set that for a character instead.
+#[pulsar_scenedb::component_methods]
+impl RigidBody2DComponent {
+    /// Make the body move at `velocity` (units per second) from now on.
+    #[world_method(category = "Physics 2D")]
+    fn set_velocity(world: &mut World, entity: Entity, velocity: Vec3) -> Result<(), String> {
+        script::body(world, entity, |body, _| {
+            body.set_linvel(script::flat(velocity), true)
+        })
+    }
+
+    /// The velocity the body moves at, units per second.
+    #[world_method(category = "Physics 2D")]
+    fn velocity(world: &World, entity: Entity) -> Result<Vec3, String> {
+        script::read(world, entity, |body| {
+            let v = body.linvel();
+            Vec3::new(v.x, v.y, 0.0)
+        })
+    }
+
+    /// Turn at `degrees_per_second`, counterclockwise.
+    #[world_method(category = "Physics 2D")]
+    fn set_angular_velocity(
+        world: &mut World,
+        entity: Entity,
+        degrees_per_second: f32,
+    ) -> Result<(), String> {
+        script::body(world, entity, |body, _| {
+            body.set_angvel(degrees_per_second.to_radians(), true)
+        })
+    }
+
+    /// How fast the body turns, degrees per second counterclockwise.
+    #[world_method(category = "Physics 2D")]
+    fn angular_velocity(world: &World, entity: Entity) -> Result<f32, String> {
+        script::read(world, entity, |body| body.angvel().to_degrees())
+    }
+
+    /// Hit the body at its centre of mass: its velocity changes at once by
+    /// `impulse` divided by its mass.
+    #[world_method(category = "Physics 2D")]
+    fn add_impulse(world: &mut World, entity: Entity, impulse: Vec3) -> Result<(), String> {
+        script::body(world, entity, |body, _| {
+            body.apply_impulse(script::flat(impulse), true)
+        })
+    }
+
+    /// Hit the body at `point` (world position): off its centre of mass, it
+    /// spins too.
+    #[world_method(category = "Physics 2D")]
+    fn add_impulse_at(
+        world: &mut World,
+        entity: Entity,
+        impulse: Vec3,
+        point: Vec3,
+    ) -> Result<(), String> {
+        script::body(world, entity, |body, _| {
+            body.apply_impulse_at_point(script::flat(impulse), script::flat(point), true)
+        })
+    }
+
+    /// Spin the body at once; positive is counterclockwise.
+    #[world_method(category = "Physics 2D")]
+    fn add_torque_impulse(world: &mut World, entity: Entity, impulse: f32) -> Result<(), String> {
+        script::body(world, entity, |body, _| {
+            body.apply_torque_impulse(impulse, true)
+        })
+    }
+
+    /// Push the body with `force` for this frame. Call it every frame to keep
+    /// pushing; the result does not depend on the frame rate.
+    #[world_method(category = "Physics 2D")]
+    fn add_force(world: &mut World, entity: Entity, force: Vec3) -> Result<(), String> {
+        script::body(world, entity, |body, forced| {
+            body.add_force(script::flat(force), true);
+            *forced = true;
+        })
+    }
+}
 
 #[world_component]
 impl Collider2DComponent {}

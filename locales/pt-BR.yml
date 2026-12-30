@@ -19,6 +19,10 @@ Physics2D.Create.StaticCollider: "Colisor estático 2D"
 Physics2D.Create.Box: "Caixa física 2D"
 Physics2D.Create.Trigger: "Área de gatilho 2D"
 Physics2D.Create.Character: "Personagem 2D"
+Physics2D.Colliders.Mode: "Colisores 2D"
+Physics2D.Colliders.Description: "Arraste as alças para moldar os colisores e juntas 2D do objeto selecionado"
+Physics2D.Colliders.Hint: "Arraste uma alça para remodelar; Ctrl+clique em um canto o remove"
+Physics2D.Colliders.Edit: "Editar forma 2D"
 
 # Settings text (keyed by the English text)
 "Collision": "Colisão"

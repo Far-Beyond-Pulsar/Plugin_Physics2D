@@ -6,6 +6,7 @@
 //! a 2D level's bodies are few and cheap next to the 3D simulation's.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use engine_backend::scene::class_spec::{ActorCx, SessionScope, WorldActor};
 use pulsar_events::EventHub;
@@ -37,12 +38,70 @@ const PRODUCER: &str = pulsar_plugins::origin!();
 
 pub(crate) const STEP: System = System::new("pulsar.physics2d.step", run).after(&[COMPONENTS]);
 
+/// A session's simulation, as the session's scope holds it: it lives as long
+/// as the scope keeps it.
+pub(crate) struct Running(Arc<Mutex<Session>>);
+
+impl Default for Running {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(Session::default())))
+    }
+}
+
+impl Running {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Session> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The session's handle.
+    pub(crate) fn share(&self) -> Arc<Mutex<Session>> {
+        Arc::clone(&self.0)
+    }
+}
+
+/// The running simulation, on one of the objects it simulates, where scripts
+/// find it ([`with_session`]). Weak: the session ends with its scope.
+pub(crate) struct Here(Weak<Mutex<Session>>);
+
+/// Keep [`Here`] on a live simulated object. Nothing to do on most frames.
+pub(crate) fn show(world: &mut World, running: &Arc<Mutex<Session>>) {
+    let found = world
+        .query::<&Here>()
+        .next()
+        .map(|(entity, here)| (entity, here.0.ptr_eq(&Arc::downgrade(running))));
+    match found {
+        Some((_, true)) => return,
+        // The last play's, on an object that outlived it.
+        Some((entity, false)) => drop(world.remove::<Here>(entity)),
+        None => {}
+    }
+    let owner = {
+        let session = running.lock().unwrap_or_else(PoisonError::into_inner);
+        session
+            .owners
+            .keys()
+            .copied()
+            .filter(|&owner| world.is_alive(owner))
+            .min_by_key(|owner| owner.bits())
+    };
+    if let Some(owner) = owner {
+        world.insert(owner, Here(Arc::downgrade(running)));
+    }
+}
+
+/// Run `ask` on `world`'s simulation; `None` while nothing is simulated.
+pub(crate) fn with_session<T>(world: &World, ask: impl FnOnce(&mut Session) -> T) -> Option<T> {
+    let running = world.query::<&Here>().next()?.1.0.upgrade()?;
+    let mut session = running.lock().unwrap_or_else(PoisonError::into_inner);
+    Some(ask(&mut session))
+}
+
 /// One session's Rapier world.
 pub(crate) struct Session {
     pub(crate) pipeline: PhysicsPipeline,
     pub(crate) params: IntegrationParameters,
     pub(crate) islands: IslandManager,
-    broad_phase: DefaultBroadPhase,
+    pub(crate) broad_phase: DefaultBroadPhase,
     pub(crate) narrow_phase: NarrowPhase,
     pub(crate) bodies: RigidBodySet,
     pub(crate) colliders: ColliderSet,
@@ -71,7 +130,9 @@ pub(crate) struct Session {
     new_hits: Vec<(ColliderHandle, ColliderHandle, Impact, f32)>,
     collector: Collector,
     /// The project's collision layers, read when the session starts.
-    layers: Layers,
+    pub(crate) layers: Layers,
+    /// Bodies a script pushed with a force for the step to come.
+    pub(crate) forced: Vec<RigidBodyHandle>,
     /// The hub the events are registered on, and their ids there.
     events: Option<(EventHub, EventIds)>,
 }
@@ -109,6 +170,7 @@ impl Default for Session {
             collector: Collector::default(),
             layers: Layers::from_config(engine_state::settings::global_config()),
             events: None,
+            forced: Vec::new(),
         }
     }
 }
@@ -130,6 +192,18 @@ impl Session {
             &(),
             &self.collector,
         );
+        // A script's force lasts the one step.
+        for handle in self.forced.drain(..) {
+            if let Some(body) = self.bodies.get_mut(handle) {
+                body.reset_forces(false);
+                body.reset_torques(false);
+            }
+        }
+    }
+
+    /// Whose `collider` is.
+    pub(crate) fn owner_of_collider(&self, collider: ColliderHandle) -> Option<Entity> {
+        self.tags.get(&collider).map(|tag| tag.owner)
     }
 
     /// Where and how hard `a` and `b` touch after the last step.
@@ -333,7 +407,7 @@ fn gravity_of(scope: &SessionScope) -> [f32; 2] {
 
 /// Add `owner` to the simulation from its sibling components. Idempotent: the
 /// body's and the collider's `begin_play` both call it.
-fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
+fn add(world: &mut World, scope: &mut SessionScope, owner: Entity) {
     let body_component = resolve_instance(world, owner, RIGID_BODY_2D_CLASS_NAME, 0)
         .and_then(|e| world.get::<RigidBody2DComponent>(e).cloned())
         .filter(|b| b.enabled);
@@ -346,7 +420,9 @@ fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
     let Some(transform) = world.get::<Transform>(owner).map(|t| t.load()) else {
         return;
     };
-    let session = scope.get_or_insert_with(Session::default);
+    let running = scope.get_or_insert_with(Running::default).share();
+    let mut guard = running.lock().unwrap_or_else(PoisonError::into_inner);
+    let session = &mut *guard;
     if session.owners.contains_key(&owner) {
         return;
     }
@@ -407,6 +483,8 @@ fn add(world: &World, scope: &mut SessionScope, owner: Entity) {
     }
     session.owners.insert(owner, handle);
     session.bodies_changed = true;
+    drop(guard);
+    show(world, &running);
 }
 
 /// `lock_rotations` only when `locked`.
@@ -429,12 +507,13 @@ macro_rules! lifecycle {
             fn end_play(_world: &mut World, cx: &mut ActorCx<'_>) {
                 let owner = cx.entity;
                 let scope = cx.session();
-                let empty = scope.resource_mut::<Session>().map(|s| {
-                    s.remove(owner);
-                    s.is_empty()
+                let empty = scope.resource_mut::<Running>().map(|running| {
+                    let mut session = running.lock();
+                    session.remove(owner);
+                    session.is_empty()
                 });
                 if empty == Some(true) {
-                    scope.remove_resource::<Session>();
+                    scope.remove_resource::<Running>();
                 }
             }
         }
@@ -469,12 +548,18 @@ fn run(ctx: &mut SystemContext<'_>) {
     let world: &mut World = &mut *ctx.world;
     let scope = ctx.runtime.scope_mut();
     let gravity = gravity_of(scope);
-    let Some(session) = scope.resource_mut::<Session>() else {
+    let Some(running) = scope
+        .resource_mut::<Running>()
+        .map(|running| running.share())
+    else {
         return;
     };
     if seconds <= 0.0 {
         return;
     }
+    show(world, &running);
+    let mut guard = running.lock().unwrap_or_else(PoisonError::into_inner);
+    let session = &mut *guard;
     let renamed = session.names.changed(world);
     if std::mem::take(&mut session.bodies_changed) || renamed {
         session.connect_joints(world);
@@ -508,6 +593,7 @@ fn run(ctx: &mut SystemContext<'_>) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::script;
     use pulsar_events::gamma::{Channel, DynValue, SubscribeOptions};
     use pulsar_events::{EventHub, FlushPoint};
     use pulsar_scenedb::Component;
@@ -572,6 +658,67 @@ pub(crate) mod tests {
         assert_eq!(
             world.get::<Transform>(ground).unwrap().load().position,
             [0.0; 3]
+        );
+    }
+
+    #[test]
+    fn scripts_push_bodies_and_find_colliders() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        state.set_settings(serde_json::json!({ "gravity2d_y": 0.0 }));
+        let ball = object(&mut world, 0.0, 0.0);
+        attach(
+            &mut world,
+            ball,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent::default(),
+        );
+        attach(
+            &mut world,
+            ball,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent {
+                linear_damping: 0.0,
+                ..Default::default()
+            },
+        );
+        let body = resolve_instance(&world, ball, RIGID_BODY_2D_CLASS_NAME, 0).unwrap();
+        let tick = |world: &mut World, state: &mut ComponentRuntimeState| {
+            tick_live_components(world, &hub, 1.0 / 60.0, 1, state);
+        };
+        tick(&mut world, &mut state);
+        script::body(&world, body, |b, _| {
+            b.set_linvel(Vector::new(6.0, 0.0), true)
+        })
+        .unwrap();
+        for _ in 0..60 {
+            tick(&mut world, &mut state);
+        }
+        let at = world.get::<Transform>(ball).unwrap().load().position;
+        assert!(
+            (at[0] - 6.0).abs() < 0.2,
+            "a second at six a second: {at:?}"
+        );
+
+        let from = glam::Vec3::new(-5.0, 0.0, 0.0);
+        let to = glam::Vec3::new(20.0, 0.0, 0.0);
+        let (hit, point, normal, _) =
+            script::cast_ray(&world, from, to, "", Entity::DANGLING).expect("the ball");
+        assert_eq!(hit, ball);
+        assert!(
+            (f64::from(point.x) - (at[0] - 0.5)).abs() < 0.05,
+            "{point:?}"
+        );
+        assert!(normal.x < -0.9, "{normal:?}");
+        assert!(
+            script::cast_ray(&world, from, to, "", ball).is_none(),
+            "ignored"
+        );
+        let near = glam::Vec3::new(at[0] as f32, 0.0, 0.0);
+        let circle = rapier2d::parry::shape::Ball::new(1.0);
+        assert_eq!(
+            script::overlapping(&world, near, &circle, "", Entity::DANGLING),
+            [ball]
         );
     }
 

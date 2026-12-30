@@ -19,6 +19,10 @@ Physics2D.Create.StaticCollider: "Statischer 2D-Collider"
 Physics2D.Create.Box: "2D-Physikbox"
 Physics2D.Create.Trigger: "2D-Auslösebereich"
 Physics2D.Create.Character: "2D-Charakter"
+Physics2D.Colliders.Mode: "2D-Kollider"
+Physics2D.Colliders.Description: "Griffe ziehen, um die 2D-Kollider und Gelenke des ausgewählten Objekts zu formen"
+Physics2D.Colliders.Hint: "Griff ziehen zum Umformen; Strg+Klick auf eine Ecke entfernt sie"
+Physics2D.Colliders.Edit: "2D-Form bearbeiten"
 
 # Settings text (keyed by the English text)
 "Collision": "Kollision"

@@ -80,6 +80,26 @@ impl Layers {
         self.names.iter().position(|known| known == name)
     }
 
+    /// The bits of the layers `names` lists, comma-separated; empty is every
+    /// layer. An unknown name is no layer, so a typo finds nothing.
+    pub(crate) fn mask(&self, names: &str) -> u32 {
+        let mut listed = names
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .peekable();
+        if listed.peek().is_none() {
+            return u32::MAX;
+        }
+        listed.fold(0, |mask, name| match self.index(name) {
+            Some(index) => mask | (1 << index),
+            None => {
+                tracing::warn!("physics2d: no layer `{name}` in the project");
+                mask
+            }
+        })
+    }
+
     /// The groups of a collider on layer `name`; an unknown or empty name is
     /// the default layer.
     pub(crate) fn groups(&self, name: &str) -> InteractionGroups {
@@ -149,6 +169,14 @@ mod tests {
         assert!(!meet("Enemy", "Enemy"));
         assert!(!meet("Player", "") && !meet("Default", "Player"));
         assert!(meet("Typo", "Enemy"), "an unknown name is Default");
+    }
+
+    #[test]
+    fn a_query_mask_holds_the_listed_layers() {
+        let layers = Layers::parse("Player, Enemy", "");
+        assert_eq!(layers.mask(" "), u32::MAX);
+        assert_eq!(layers.mask("Player, Enemy"), 0b110);
+        assert_eq!(layers.mask("Typo"), 0);
     }
 
     #[test]

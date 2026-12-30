@@ -19,6 +19,10 @@ Physics2D.Create.StaticCollider: "Collisionneur statique 2D"
 Physics2D.Create.Box: "Boîte physique 2D"
 Physics2D.Create.Trigger: "Zone de déclenchement 2D"
 Physics2D.Create.Character: "Personnage 2D"
+Physics2D.Colliders.Mode: "Collisionneurs 2D"
+Physics2D.Colliders.Description: "Faites glisser les poignées pour façonner les collisionneurs et joints 2D de l'objet sélectionné"
+Physics2D.Colliders.Hint: "Faites glisser une poignée pour remodeler ; Ctrl+clic sur un coin le supprime"
+Physics2D.Colliders.Edit: "Modifier la forme 2D"
 
 # Settings text (keyed by the English text)
 "Collision": "Collision"
