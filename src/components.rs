@@ -171,7 +171,7 @@ impl RigidBody2DComponent {
         degrees_per_second: f32,
     ) -> Result<(), String> {
         script::body(world, entity, |body, _| {
-            body.set_angvel(degrees_per_second.to_radians(), true)
+            body.set_angvel(script::finite(degrees_per_second).to_radians(), true)
         })
     }
 
@@ -208,7 +208,7 @@ impl RigidBody2DComponent {
     #[world_method(category = "Physics 2D")]
     fn add_torque_impulse(world: &mut World, entity: Entity, impulse: f32) -> Result<(), String> {
         script::body(world, entity, |body, _| {
-            body.apply_torque_impulse(impulse, true)
+            body.apply_torque_impulse(script::finite(impulse), true)
         })
     }
 
