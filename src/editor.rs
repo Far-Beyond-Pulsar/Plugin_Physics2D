@@ -31,7 +31,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(ToolModeRegistration {
         origin: p.origin(),
         id: "physics2d.colliders",
-        order: 20,
+        order: 18,
         make: || Box::new(ColliderMode),
     });
 
