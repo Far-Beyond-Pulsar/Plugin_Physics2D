@@ -105,6 +105,8 @@ pub(crate) struct Session {
     pub(crate) carried: HashMap<Entity, Vector>,
     /// The joints playing components ask for, by component instance.
     pub(crate) joints: HashMap<Entity, Joint>,
+    /// The colliders made of their object's solid cells, by object.
+    cells: HashMap<Entity, CellsCollider>,
     /// Joints that broke and have not been told of yet.
     pub(crate) broken: Vec<Broken>,
     /// Bodies came or went since the joints were last connected.
@@ -126,6 +128,13 @@ pub(crate) struct Session {
     pub(crate) forced: Vec<RigidBodyHandle>,
     /// The hub the events are registered on, and their ids there.
     events: Option<(EventHub, EventIds)>,
+}
+
+/// A collider that follows its object's solid cells.
+struct CellsCollider {
+    collider: ColliderHandle,
+    /// The content's revision the shape was built from.
+    revision: Option<u64>,
 }
 
 /// Whose a collider is.
@@ -152,6 +161,7 @@ impl Default for Session {
             owners: HashMap::new(),
             carried: HashMap::new(),
             joints: HashMap::new(),
+            cells: HashMap::new(),
             broken: Vec::new(),
             bodies_changed: false,
             names: Names::default(),
@@ -357,6 +367,7 @@ impl Session {
 
     fn remove(&mut self, owner: Entity) {
         self.carried.remove(&owner);
+        self.cells.remove(&owner);
         if let Some(handle) = self.owners.remove(&owner) {
             self.bodies_changed = true;
             if let Some(body) = self.bodies.get(handle) {
@@ -434,6 +445,14 @@ fn add(world: &mut World, scope: &mut SessionScope, owner: Entity) {
         .bodies
         .insert(builder.translation(translation).rotation(angle).build());
     let shape = collider_component.as_ref().and_then(|(instance, c)| {
+        // Off until its cells are there ([`follow_cells`]).
+        if c.shape == Shape2D::Cells {
+            let [x, y] = shapes::offset(c);
+            let shape = ColliderBuilder::ball(1.0)
+                .translation(Vector::new(x, y))
+                .enabled(false);
+            return Some((*instance, c, shape));
+        }
         let shape = shapes::builder(c);
         if shape.is_none() {
             tracing::warn!(
@@ -463,6 +482,15 @@ fn add(world: &mut World, scope: &mut SessionScope, owner: Entity) {
         let collider = session
             .colliders
             .insert_with_parent(collider, handle, &mut session.bodies);
+        if c.shape == Shape2D::Cells {
+            session.cells.insert(
+                owner,
+                CellsCollider {
+                    collider,
+                    revision: None,
+                },
+            );
+        }
         session.tags.insert(
             collider,
             Tag {
@@ -474,8 +502,43 @@ fn add(world: &mut World, scope: &mut SessionScope, owner: Entity) {
     }
     session.owners.insert(owner, handle);
     session.bodies_changed = true;
+    follow_cells(world, session);
     drop(guard);
     show(world, &running);
+}
+
+/// Rebuild each cells collider whose content changed since it was built: a
+/// tile set that finished loading, a tile a script painted or removed. A
+/// revision is compared per collider, so a frame with no change reads no cell.
+fn follow_cells(world: &World, session: &mut Session) {
+    for (&owner, held) in &mut session.cells {
+        let revision = engine_backend::scene::solid_cells::solid_cells_revision(world, owner);
+        if held.revision == revision {
+            continue;
+        }
+        held.revision = revision;
+        // What rests on a tile that goes must fall, asleep or not.
+        for pair in session.narrow_phase.contact_pairs_with(held.collider) {
+            let other = if pair.collider1 == held.collider {
+                pair.collider2
+            } else {
+                pair.collider1
+            };
+            if let Some(body) = session.colliders.get(other).and_then(|c| c.parent()) {
+                session.islands.wake_up(&mut session.bodies, body, true);
+            }
+        }
+        let Some(collider) = session.colliders.get_mut(held.collider) else {
+            continue;
+        };
+        match shapes::cells(world, owner) {
+            Some(shape) => {
+                collider.set_shape(shape);
+                collider.set_enabled(true);
+            }
+            None => collider.set_enabled(false),
+        }
+    }
 }
 
 /// `lock_rotations` only when `locked`.
@@ -557,6 +620,7 @@ fn run(ctx: &mut SystemContext<'_>) {
     }
     session.follow_joint_settings(world);
     let drivers = character::collect(world);
+    follow_cells(world, session);
     follow_transforms(world, session);
     character::drive(session, &drivers, seconds);
     session.step(gravity, seconds);
@@ -585,6 +649,7 @@ fn run(ctx: &mut SystemContext<'_>) {
 pub(crate) mod tests {
     use super::*;
     use crate::script;
+    use engine_backend::scene::solid_cells::{SolidCells, SolidCellsRegistration};
     use pulsar_events::gamma::{Channel, DynValue, SubscribeOptions};
     use pulsar_events::{EventHub, FlushPoint};
     use pulsar_scenedb::Component;
@@ -607,6 +672,66 @@ pub(crate) mod tests {
             }),
         );
         e
+    }
+
+    /// A content of cells, standing for a plugin's.
+    struct TestCells(Vec<[i32; 2]>);
+
+    pulsar_plugins::inventory::submit! {
+        SolidCellsRegistration {
+            origin: pulsar_plugins::origin!(),
+            name: "physics2d.test",
+            revision: |world, owner| world.get::<TestCells>(owner).map(|c| c.0.len() as u64),
+            cells: |world, owner| {
+                world.get::<TestCells>(owner).map(|c| SolidCells {
+                    cell: [1.0, 1.0],
+                    cells: c.0.clone(),
+                })
+            },
+        }
+    }
+
+    #[test]
+    fn a_box_rests_on_solid_cells_and_falls_when_they_go() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let ground = object(&mut world, 0.0, 0.0);
+        // Cells from -5 to 5 along X, their top at 0.
+        world.insert(ground, TestCells((-5..5).map(|x| [x, -1]).collect()));
+        attach(
+            &mut world,
+            ground,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent {
+                shape: Shape2D::Cells,
+                ..Default::default()
+            },
+        );
+        let crate_ = object(&mut world, 0.0, 3.0);
+        attach(
+            &mut world,
+            crate_,
+            COLLIDER_2D_CLASS_NAME,
+            Collider2DComponent::default(),
+        );
+        attach(
+            &mut world,
+            crate_,
+            RIGID_BODY_2D_CLASS_NAME,
+            RigidBody2DComponent::default(),
+        );
+        let height = |world: &World| world.get::<Transform>(crate_).unwrap().load().position[1];
+        // Long enough to settle and fall asleep.
+        for _ in 0..600 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        let rest = height(&world);
+        assert!((rest - 0.5).abs() < 0.1, "it rests on the cells: {rest}");
+        world.insert(ground, TestCells(Vec::new()));
+        for _ in 0..60 {
+            tick_live_components(&mut world, &hub, 1.0 / 60.0, 1, &mut state);
+        }
+        assert!(height(&world) < rest - 1.0, "the cells went: it falls");
     }
 
     #[test]
