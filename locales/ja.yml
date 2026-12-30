@@ -19,6 +19,10 @@ Physics2D.Create.StaticCollider: "2D 静的コライダー"
 Physics2D.Create.Box: "2D 物理ボックス"
 Physics2D.Create.Trigger: "2D トリガーエリア"
 Physics2D.Create.Character: "2D キャラクター"
+Physics2D.Colliders.Mode: "2Dコライダー"
+Physics2D.Colliders.Description: "ハンドルをドラッグして、選択中のオブジェクトの2Dコライダーとジョイントを調整します"
+Physics2D.Colliders.Hint: "ハンドルをドラッグして変形。角をCtrl+クリックで削除"
+Physics2D.Colliders.Edit: "2D形状を編集"
 
 # Settings text (keyed by the English text)
 "Collision": "コリジョン"

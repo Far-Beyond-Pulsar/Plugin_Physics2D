@@ -19,6 +19,10 @@ Physics2D.Create.StaticCollider: "2D 静态碰撞体"
 Physics2D.Create.Box: "2D 物理盒"
 Physics2D.Create.Trigger: "2D 触发区域"
 Physics2D.Create.Character: "2D 角色"
+Physics2D.Colliders.Mode: "2D 碰撞体"
+Physics2D.Colliders.Description: "拖动控制点以调整所选对象的 2D 碰撞体和关节"
+Physics2D.Colliders.Hint: "拖动控制点改变形状；按住 Ctrl 单击顶点可删除"
+Physics2D.Colliders.Edit: "编辑 2D 形状"
 
 # Settings text (keyed by the English text)
 "Collision": "碰撞"

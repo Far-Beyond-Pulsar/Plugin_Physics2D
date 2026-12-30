@@ -10,10 +10,14 @@ pulsar_plugins::installed!("pulsar-plugin.toml", build);
 rust_i18n::i18n!("locales", fallback = "en");
 
 mod character;
+#[cfg(feature = "editor")]
+mod collider_mode;
 mod components;
 #[cfg(feature = "editor")]
 mod editor;
 mod events;
+#[cfg(any(feature = "editor", test))]
+mod handles;
 mod joints;
 mod layers;
 #[cfg(feature = "gpu")]
