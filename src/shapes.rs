@@ -1,6 +1,8 @@
 //! A collider component's shape as Rapier's, shared by the simulation and the
 //! editor outlines.
 
+use engine_backend::scene::solid_cells::solid_cells_of;
+use pulsar_scenedb::{Entity, World};
 use rapier2d::prelude::*;
 
 use crate::components::*;
@@ -70,5 +72,25 @@ fn shape(collider: &Collider2DComponent) -> Option<ColliderBuilder> {
             let points = points(collider);
             (points.len() >= 2).then(|| ColliderBuilder::polyline(points, None))
         }
+        // Built from the object's content, not from the component ([`cells`]).
+        Shape2D::Cells => None,
     }
+}
+
+/// The shape of the object's solid cells; `None` when it has none, or its
+/// content is not loaded yet.
+pub(crate) fn cells(world: &World, owner: Entity) -> Option<SharedShape> {
+    let solid = solid_cells_of(world, owner)?;
+    if solid.cells.is_empty() {
+        return None;
+    }
+    let keys: Vec<_> = solid
+        .cells
+        .iter()
+        .map(|&[x, y]| IVector::new(x, y))
+        .collect();
+    Some(SharedShape::voxels(
+        Vector::new(solid.cell[0], solid.cell[1]),
+        &keys,
+    ))
 }

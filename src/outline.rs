@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 
+use engine_backend::scene::solid_cells::{solid_cells_of, solid_cells_revision};
 use engine_backend::subsystems::render::EditorLines;
 use pulsar_scenedb::{ChangeCursor, ChangeRead, ComponentChange, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::attachments::{ComponentOwner, enabled_components};
@@ -62,8 +63,51 @@ fn centred(collider: &Collider2DComponent) -> (Vec<[f32; 2]>, bool) {
             let points = shapes::points(collider);
             return (points.iter().map(|p| [p.x, p.y]).collect(), false);
         }
+        // Drawn from the object's content ([`cell_edges`]), not as one loop.
+        Shape2D::Cells => Vec::new(),
     };
     (points, true)
+}
+
+/// The borders of the solid cells of `owner`: each side of a solid cell with no
+/// solid cell beyond it, moved by the collider's offset.
+fn cell_edges(world: &World, owner: Entity, offset: [f32; 2]) -> Vec<[[f32; 2]; 2]> {
+    let Some(solid) = solid_cells_of(world, owner) else {
+        return Vec::new();
+    };
+    let cells: HashSet<[i32; 2]> = solid.cells.iter().copied().collect();
+    let [w, h] = solid.cell;
+    let mut edges = Vec::new();
+    for &[x, y] in &solid.cells {
+        let at = |x: i32, y: i32| [x as f32 * w + offset[0], y as f32 * h + offset[1]];
+        for (beyond, from, to) in [
+            ([x, y - 1], at(x, y), at(x + 1, y)),
+            ([x + 1, y], at(x + 1, y), at(x + 1, y + 1)),
+            ([x, y + 1], at(x + 1, y + 1), at(x, y + 1)),
+            ([x - 1, y], at(x, y + 1), at(x, y)),
+        ] {
+            if !cells.contains(&beyond) {
+                edges.push([from, to]);
+            }
+        }
+    }
+    edges
+}
+
+/// The collider's outline as line segments in its object's space.
+fn segments(world: &World, owner: Entity, collider: &Collider2DComponent) -> Vec<[[f32; 2]; 2]> {
+    if collider.shape == Shape2D::Cells {
+        return cell_edges(world, owner, shapes::offset(collider));
+    }
+    let (points, closed) = outline(collider);
+    let edges = if closed {
+        points.len()
+    } else {
+        points.len().saturating_sub(1)
+    };
+    (0..edges)
+        .map(|i| [points[i], points[(i + 1) % points.len()]])
+        .collect()
 }
 
 /// The corners of a polygon collider as the simulation builds it.
@@ -111,23 +155,12 @@ pub(crate) fn collider_lines(world: &World) -> Vec<helio::WorldVertex> {
         };
         let (sin, cos) = f64::from(transform.rotation[2]).to_radians().sin_cos();
         let [x, y, z] = transform.position;
-        let (shape, closed) = outline(collider);
-        let points: Vec<[f64; 3]> = shape
-            .into_iter()
-            .map(|[px, py]| {
+        for segment in segments(world, owner, collider) {
+            for [px, py] in segment {
                 let (px, py) = (f64::from(px), f64::from(py));
-                [x + px * cos - py * sin, y + px * sin + py * cos, z]
-            })
-            .collect();
-        let edges = if closed {
-            points.len()
-        } else {
-            points.len().saturating_sub(1)
-        };
-        for (i, &from) in points.iter().enumerate().take(edges) {
-            let to = points[(i + 1) % points.len()];
-            lines.push(helio::WorldVertex::new(from, color));
-            lines.push(helio::WorldVertex::new(to, color));
+                let point = [x + px * cos - py * sin, y + px * sin + py * cos, z];
+                lines.push(helio::WorldVertex::new(point, color));
+            }
         }
     }
     lines
@@ -144,6 +177,9 @@ pub(crate) struct ColliderLines {
     /// change must be about to matter.
     instances: HashSet<Entity>,
     owners: HashSet<Entity>,
+    /// The objects with a cells collider, and their content's revision at the
+    /// last build: content changes are in no journal watched here.
+    cells: Vec<(Entity, Option<u64>)>,
     drawn: Option<Vec<helio::WorldVertex>>,
 }
 
@@ -162,6 +198,7 @@ impl ColliderLines {
             revision: world.revision(),
             instances: HashSet::new(),
             owners: HashSet::new(),
+            cells: Vec::new(),
             drawn: None,
         }
     }
@@ -200,14 +237,22 @@ impl EditorLines for ColliderLines {
                 _ => self.owners.contains(&change.entity),
             });
         }
+        changed |= self
+            .cells
+            .iter()
+            .any(|&(owner, revision)| solid_cells_revision(world, owner) != revision);
         if !changed {
             return None;
         }
         self.instances.clear();
         self.owners.clear();
-        for (instance, owner, _) in enabled_components::<Collider2DComponent>(world) {
+        self.cells.clear();
+        for (instance, owner, collider) in enabled_components::<Collider2DComponent>(world) {
             self.instances.insert(instance);
             self.owners.insert(owner);
+            if collider.shape == Shape2D::Cells {
+                self.cells.push((owner, solid_cells_revision(world, owner)));
+            }
         }
         let lines = collider_lines(world);
         if self.drawn.as_ref() == Some(&lines) {
