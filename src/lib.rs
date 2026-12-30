@@ -9,6 +9,8 @@ pulsar_plugins::installed!("pulsar-plugin.toml", build);
 #[cfg(feature = "editor")]
 rust_i18n::i18n!("locales", fallback = "en");
 
+#[cfg(test)]
+mod bench;
 mod character;
 #[cfg(feature = "editor")]
 mod collider_mode;
