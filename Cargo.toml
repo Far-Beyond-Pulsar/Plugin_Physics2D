@@ -35,6 +35,9 @@ pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_events = { workspace = true }
+# The `physics2d::` functions of scripts and Blueprints, and their vectors.
+pulsar_script_vm = { workspace = true }
+glam = { workspace = true }
 engine_state = { workspace = true }
 pulsar_settings = { workspace = true }
 helio = { workspace = true, optional = true }

@@ -18,6 +18,7 @@ mod joints;
 mod layers;
 #[cfg(feature = "gpu")]
 mod outline;
+mod script;
 mod shapes;
 mod sim;
 
@@ -56,6 +57,12 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
             name: "physics2d.contacts",
         },
     );
+    // The `physics2d::` queries of scripts and Blueprints.
+    p.add(pulsar_world_registry::ScriptFunctionsRegistration {
+        origin: p.origin(),
+        namespace: "physics2d",
+        functions: script::all,
+    });
     // The project's `physics2d` settings (collision layers).
     p.add(pulsar_settings::project::ProjectSettingsRegistration {
         origin: p.origin(),

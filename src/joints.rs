@@ -9,7 +9,8 @@ use pulsar_world_registry::pulsar_scene_model::Name;
 use rapier2d::prelude::*;
 
 use crate::components::*;
-use crate::sim::Session;
+use crate::sim::{Running, Session};
+use std::sync::PoisonError;
 
 /// How closely a motor holds its speed (up to its force): high enough that it
 /// does so within a step.
@@ -485,7 +486,8 @@ impl WorldActor for Joint2DComponent {
         else {
             return;
         };
-        let session = cx.session().get_or_insert_with(Session::default);
+        let running = cx.session().get_or_insert_with(Running::default).share();
+        let mut session = running.lock().unwrap_or_else(PoisonError::into_inner);
         session.unjoin(instance);
         session.joints.insert(
             instance,
@@ -503,12 +505,13 @@ impl WorldActor for Joint2DComponent {
             return;
         };
         let scope = cx.session();
-        let empty = scope.resource_mut::<Session>().map(|s| {
-            s.unjoin(instance);
-            s.is_empty()
+        let empty = scope.resource_mut::<Running>().map(|running| {
+            let mut session = running.lock();
+            session.unjoin(instance);
+            session.is_empty()
         });
         if empty == Some(true) {
-            scope.remove_resource::<Session>();
+            scope.remove_resource::<Running>();
         }
     }
 }
@@ -824,8 +827,9 @@ mod tests {
             level
                 .state
                 .scope_mut()
-                .resource_mut::<Session>()
+                .resource_mut::<Running>()
                 .unwrap()
+                .lock()
                 .names
                 .searches
         };
