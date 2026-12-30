@@ -40,6 +40,10 @@ pub enum Shape2D {
     /// The open line through `points` in order: terrain. It has no area or
     /// mass, so give it to static or kinematic objects.
     Chain,
+    /// The solid cells of the object's content, such as a tilemap's solid
+    /// tiles. The cells follow the content while the level plays. It has no
+    /// mass, so give it to static or kinematic objects.
+    Cells,
 }
 
 /// A 2D body: the object's x, y and roll are simulated while it plays.
