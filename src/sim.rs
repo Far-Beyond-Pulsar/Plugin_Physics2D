@@ -275,21 +275,21 @@ impl Session {
     fn settled_hits(&mut self) -> Vec<ContactChange> {
         let mut changes = Vec::new();
         for (a, b, mut impact, bounce) in std::mem::take(&mut self.new_hits) {
-            if let Some(pair) = self.narrow_phase.contact_pair(a, b) {
-                if pair.has_any_active_contact() {
-                    impact.impulse += f64::from(pair.total_impulse_magnitude());
-                }
+            if let Some(pair) = self.narrow_phase.contact_pair(a, b)
+                && pair.has_any_active_contact()
+            {
+                impact.impulse += f64::from(pair.total_impulse_magnitude());
             }
             let gives = self.gives(a, &impact) + self.gives(b, &impact);
             impact.speed = impact.impulse * gives / f64::from(1.0 + bounce);
-            if let (Some(x), Some(y)) = (self.tags.get(&a), self.tags.get(&b)) {
-                if x.owner != y.owner {
-                    changes.push(ContactChange::Hit {
-                        a: x.owner.bits(),
-                        b: y.owner.bits(),
-                        impact,
-                    });
-                }
+            if let (Some(x), Some(y)) = (self.tags.get(&a), self.tags.get(&b))
+                && x.owner != y.owner
+            {
+                changes.push(ContactChange::Hit {
+                    a: x.owner.bits(),
+                    b: y.owner.bits(),
+                    impact,
+                });
             }
         }
         changes
