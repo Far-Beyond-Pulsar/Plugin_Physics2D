@@ -151,11 +151,11 @@ pub(crate) fn settle(world: &mut World, session: &Session, drivers: &[Driver]) {
         let on_ground = supports(session, handle).next().is_some();
         // A jump request lasts one step: asked in the air it is not kept for the landing.
         let spent = d.state.jump;
-        if on_ground != d.state.grounded || spent {
-            if let Some(mut c) = world.get_mut::<Character2DComponent>(d.instance) {
-                c.grounded = on_ground;
-                c.jump = false;
-            }
+        if (on_ground != d.state.grounded || spent)
+            && let Some(mut c) = world.get_mut::<Character2DComponent>(d.instance)
+        {
+            c.grounded = on_ground;
+            c.jump = false;
         }
         place_camera(world, d);
     }
