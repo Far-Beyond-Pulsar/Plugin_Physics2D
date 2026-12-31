@@ -374,6 +374,15 @@ impl ToolMode for ColliderMode {
         COLLIDER_MODE
     }
 
+    // Not in the picker: it works on the selection in Level Edit.
+    fn listed(&self) -> bool {
+        false
+    }
+
+    fn applies_to_selection(&self, state: &LevelEditorState) -> bool {
+        !selected_handles(state).is_empty()
+    }
+
     fn label(&self) -> String {
         rust_i18n::t!("Physics2D.Colliders.Mode").to_string()
     }
