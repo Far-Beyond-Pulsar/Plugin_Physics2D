@@ -331,7 +331,7 @@ pub struct Joint2DComponent {
     pub enabled: bool,
     #[property(category = "Joint")]
     pub kind: Joint2DKind,
-    /// Name of the object this joint connects to. Empty: the world.
+    /// The object this joint connects to, by id or name. Empty: the world.
     #[property(category = "Joint")]
     pub connected_object: String,
     /// The joint's point on this object, in its space.

@@ -56,6 +56,16 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
         requires: &[RIGID_BODY_2D_CLASS_NAME, COLLIDER_2D_CLASS_NAME],
         ..ClassSpec::default()
     });
+    // Copied with the object it holds on to, a joint holds on to the copy.
+    p.add(pulsar_world_registry::ObjectReferenceRegistration {
+        origin: p.origin(),
+        class_name: "Joint2DComponent",
+        visit: |value, visit| {
+            if let Some(it) = value.downcast_mut::<Joint2DComponent>() {
+                visit(&mut it.connected_object);
+            }
+        },
+    });
     // The simulation reports contacts (`BeginOverlap`, `EndOverlap`, `Hit`).
     p.add(
         engine_backend::scene::game_hooks::ContactProducerRegistration {
