@@ -147,7 +147,7 @@ pub(crate) fn register_all(hub: &EventHub) -> EventIds {
             Some(touch) => touch.descriptor(),
             None => joint_descriptor(),
         };
-        match hub.register(descriptor, EventCategory::Physics) {
+        match hub.register(descriptor, EventCategory::Simulation) {
             Ok(id) => Some(id),
             Err(error) => {
                 tracing::warn!(index, %error, "2D physics event could not be registered");
